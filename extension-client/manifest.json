@@ -1,0 +1,90 @@
+{
+  "manifest_version": 3,
+  "name": "Velti — Fast, Lightweight Solana Trading HUD",
+  "version": "0.1.0",
+  "description": "Fast, lightweight open-core Solana trading HUD with low fees and local Anti-Rug protection across 9 terminals.",
+  "permissions": [
+    "storage",
+    "notifications",
+    "alarms",
+    "idle",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://api.velti.fun/*",
+    "https://axiom.trade/*",
+    "https://*.axiom.trade/*",
+    "https://gmgn.ai/*",
+    "https://*.gmgn.ai/*",
+    "https://fomo.family/*",
+    "https://app.fomo.family/*",
+    "https://terminal.trade/*",
+    "https://*.terminal.trade/*",
+    "https://trade.padre.gg/*",
+    "https://photon-sol.tinyastro.io/*",
+    "https://neo.bullx.io/*",
+    "https://dexscreener.com/*",
+    "https://pump.fun/*"
+  ],
+  "background": {
+    "service_worker": "src/background/index.ts",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/popup/index.html",
+    "default_title": "Velti"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://axiom.trade/*",
+        "https://*.axiom.trade/*",
+        "https://gmgn.ai/*",
+        "https://*.gmgn.ai/*",
+        "https://fomo.family/*",
+        "https://app.fomo.family/*",
+        "https://terminal.trade/*",
+        "https://*.terminal.trade/*",
+        "https://trade.padre.gg/*",
+        "https://photon-sol.tinyastro.io/*",
+        "https://neo.bullx.io/*",
+        "https://dexscreener.com/*",
+        "https://pump.fun/*"
+      ],
+      "js": [
+        "src/content/chartBridge.ts"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://axiom.trade/*",
+        "https://*.axiom.trade/*",
+        "https://gmgn.ai/*",
+        "https://*.gmgn.ai/*",
+        "https://fomo.family/*",
+        "https://app.fomo.family/*",
+        "https://terminal.trade/*",
+        "https://*.terminal.trade/*",
+        "https://trade.padre.gg/*",
+        "https://photon-sol.tinyastro.io/*",
+        "https://neo.bullx.io/*",
+        "https://dexscreener.com/*",
+        "https://pump.fun/*"
+      ],
+      "js": [
+        "src/content/index.ts"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

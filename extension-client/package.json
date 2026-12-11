@@ -1,0 +1,43 @@
+{
+  "name": "velti-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "vite build && npm run check:bundle",
+    "check:bundle": "node build/checkContentBundle.mjs",
+    "package": "node build/packageZip.mjs",
+    "dev": "vite",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@scure/bip39": "^2.4.0",
+    "@solana/web3.js": "^1.95.8",
+    "bs58": "^6.0.0",
+    "buffer": "^6.0.3",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tweetnacl": "^1.0.3"
+  },
+  "devDependencies": {
+    "@crxjs/vite-plugin": "^2.0.0-beta.28",
+    "@playwright/test": "^1.65.2",
+    "@types/chrome": "^0.0.287",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "fast-check": "^4.11.0",
+    "jsdom": "^25.0.1",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11",
+    "vitest": "^3.0.0"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
+  }
+}

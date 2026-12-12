@@ -7,6 +7,33 @@ const COMPUTE = "ComputeBudget111111111111111111111111111111";
 const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const ATA = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+export const WSOL_MINT = "So11111111111111111111111111111111111111112";
+export const VELTI_TREASURY_WALLET =
+  (typeof import.meta !== "undefined" &&
+    (import.meta as { env?: Record<string, string | undefined> }).env
+      ?.VITE_TREASURY_WALLET) ||
+  "GHrMp5KdgHnmB9K4ZmrNTgPbEjv9oRcnroBJ2w1w2JCc";
+export const JITO_TIP_ACCOUNTS: ReadonlySet<string> = new Set([
+  "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
+  "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+  "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
+  "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+  "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh",
+  "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+  "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
+  "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
+]);
+export function deriveWsolAta(owner: string): string {
+  const [ata] = PublicKey.findProgramAddressSync(
+    [
+      new PublicKey(owner).toBuffer(),
+      new PublicKey(TOKEN).toBuffer(),
+      new PublicKey(WSOL_MINT).toBuffer(),
+    ],
+    new PublicKey(ATA),
+  );
+  return ata.toBase58();
+}
 export const JUPITER_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 export const DEFAULT_ALLOWED_PROGRAM_IDS: ReadonlySet<string> = new Set([
   SYSTEM,
@@ -26,9 +53,12 @@ export interface VersionedTxPolicyInput {
   readonly maxPriorityFeeLamports?: bigint;
   readonly maxProtocolFeeLamports?: bigint;
   readonly maxJitoTipLamports?: bigint;
+  readonly maxSwapFundingLamports?: bigint;
 
   readonly protocolFeeRecipients?: ReadonlySet<string>;
   readonly jitoTipRecipients?: ReadonlySet<string>;
+  readonly allowedSwapFundingDestinations?: ReadonlySet<string>;
+  readonly requireKnownSystemDestinations?: boolean;
   readonly allowedProgramIds?: ReadonlySet<string>;
 }
 const reject = (reason: string): never => {
@@ -47,6 +77,7 @@ export function validateVersionedTxPolicy(
     input.maxPriorityFeeLamports,
     input.maxProtocolFeeLamports,
     input.maxJitoTipLamports,
+    input.maxSwapFundingLamports,
   ]) {
     if (limit !== undefined && (typeof limit !== "bigint" || limit < 0n))
       reject("invalid fee limit");
@@ -102,6 +133,7 @@ export function validateVersionedTxPolicy(
   let outflow = 0n;
   let protocolFees = 0n;
   let jitoTips = 0n;
+  let swapFunding = 0n;
   let unitLimit: bigint | undefined;
   let unitPrice: bigint | undefined;
   const computeTags = new Set<number>();
@@ -130,15 +162,27 @@ export function validateVersionedTxPolicy(
           : keys[destinationIndex]?.toBase58();
       if (
         !destination &&
-        (input.protocolFeeRecipients || input.jitoTipRecipients)
+        (input.protocolFeeRecipients ||
+          input.jitoTipRecipients ||
+          input.requireKnownSystemDestinations)
       )
         reject("fee recipients require resolved static accounts");
       const lamports = data.readBigUInt64LE(4);
       outflow += lamports;
-      if (destination && input.protocolFeeRecipients?.has(destination))
-        protocolFees += lamports;
-      if (destination && input.jitoTipRecipients?.has(destination))
-        jitoTips += lamports;
+      const isProtocol = Boolean(
+        destination && input.protocolFeeRecipients?.has(destination),
+      );
+      const isJito = Boolean(
+        destination && input.jitoTipRecipients?.has(destination),
+      );
+      const isSwapFunding = Boolean(
+        destination && input.allowedSwapFundingDestinations?.has(destination),
+      );
+      if (isProtocol) protocolFees += lamports;
+      else if (isJito) jitoTips += lamports;
+      else if (isSwapFunding) swapFunding += lamports;
+      else if (input.requireKnownSystemDestinations)
+        reject("unexpected system transfer destination");
     } else if (program === COMPUTE) {
       const tag = data[0];
       if (
@@ -218,6 +262,11 @@ export function validateVersionedTxPolicy(
     jitoTips > input.maxJitoTipLamports
   )
     reject("Jito tip exceeds limit");
+  if (
+    input.maxSwapFundingLamports !== undefined &&
+    swapFunding > input.maxSwapFundingLamports
+  )
+    reject("swap funding exceeds limit");
 
   if (
     input.maxProtocolFeeLamports !== undefined &&

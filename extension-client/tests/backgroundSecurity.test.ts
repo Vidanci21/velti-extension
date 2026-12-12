@@ -2,6 +2,7 @@
 import { webcrypto } from "node:crypto";
 import {
   Keypair,
+  PublicKey,
   SystemProgram,
   TransactionMessage,
   VersionedTransaction,
@@ -26,6 +27,7 @@ import {
   extractFirstSignatureBase58,
 } from "../src/wallet/crypto";
 import { Keystore, type StorageAdapter } from "../src/wallet/keystore";
+import { deriveWsolAta, VELTI_TREASURY_WALLET } from "../src/wallet/txPolicy";
 import { legacyV2Vault } from "./legacyVaultFixture";
 import { health } from "./uiFixtures";
 
@@ -70,7 +72,7 @@ async function fixture() {
         instructions: [
           SystemProgram.transfer({
             fromPubkey: keypair.publicKey,
-            toPubkey: Keypair.generate().publicKey,
+            toPubkey: new PublicKey(deriveWsolAta(wallet)),
             lamports: 1000,
           }),
         ],
@@ -965,6 +967,21 @@ describe("background security boundary", () => {
       }),
     ).toMatchObject({ ok: true });
 
+    const sellTx = Buffer.from(
+      new VersionedTransaction(
+        new TransactionMessage({
+          payerKey: f.keypair.publicKey,
+          recentBlockhash: f.mint,
+          instructions: [
+            SystemProgram.transfer({
+              fromPubkey: f.keypair.publicKey,
+              toPubkey: new PublicKey(VELTI_TREASURY_WALLET),
+              lamports: 1000,
+            }),
+          ],
+        }).compileToV0Message(),
+      ).serialize(),
+    ).toString("base64");
     const sellBody: BuildTxRequest = {
       wallet: f.wallet,
       mint: f.mint,
@@ -977,6 +994,7 @@ describe("background security boundary", () => {
       ...f.build,
       requestId: "starter-sell-1",
       side: "sell",
+      unsignedTxBase64: sellTx,
       feeBreakdown: {
         ...f.build.feeBreakdown,
         appliedTierCode: "STARTER_65",
@@ -999,6 +1017,7 @@ describe("background security boundary", () => {
       ...f.build,
       requestId: "starter-sell-large",
       side: "sell",
+      unsignedTxBase64: sellTx,
       feeBreakdown: {
         ...f.build.feeBreakdown,
         appliedTierCode: "STARTER_65",
@@ -1058,5 +1077,41 @@ describe("background security boundary", () => {
         unsignedTxBase64: inflatedTierBuy.unsignedTxBase64,
       }),
     ).toMatchObject({ ok: false });
+  });
+
+  it("rejects a compromised build that sends SOL to an unknown attacker address even within amountSol", async () => {
+    const f = await fixture();
+    expect(await f.unlock()).toMatchObject({ ok: true });
+    const attacker = Keypair.generate().publicKey;
+    const maliciousTx = Buffer.from(
+      new VersionedTransaction(
+        new TransactionMessage({
+          payerKey: f.keypair.publicKey,
+          recentBlockhash: f.mint,
+          instructions: [
+            SystemProgram.transfer({
+              fromPubkey: f.keypair.publicKey,
+              toPubkey: attacker,
+              lamports: 500,
+            }),
+          ],
+        }).compileToV0Message(),
+      ).serialize(),
+    ).toString("base64");
+    const maliciousBuild: BuildTxResponse = {
+      ...f.build,
+      requestId: "malicious-dest-build",
+      unsignedTxBase64: maliciousTx,
+    };
+    f.api.buildTx.mockResolvedValueOnce(maliciousBuild);
+    await f.call({ type: "API_BUILD_TX", body: f.body });
+    const res = await f.call({
+      type: "SIGN_AND_SEND_TX",
+      requestId: maliciousBuild.requestId,
+      unsignedTxBase64: maliciousBuild.unsignedTxBase64,
+    });
+    expect(res).toMatchObject({ ok: false });
+    if (!res.ok)
+      expect(res.error).toContain("unexpected system transfer destination");
   });
 });

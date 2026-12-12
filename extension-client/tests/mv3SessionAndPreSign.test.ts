@@ -4,7 +4,7 @@ import { webcrypto } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import {
   Keypair,
-  type PublicKey,
+  PublicKey,
   SystemProgram,
   TransactionMessage,
   VersionedTransaction,
@@ -41,6 +41,7 @@ import {
   PREFERENCES_STORAGE_KEY,
   WALLET_STORAGE_KEY,
 } from "../src/wallet/keystore";
+import { VELTI_TREASURY_WALLET } from "../src/wallet/txPolicy";
 import { health, stats } from "./uiFixtures";
 
 const popup = {
@@ -77,7 +78,7 @@ function transaction(
         instructions: [
           SystemProgram.transfer({
             fromPubkey: payer,
-            toPubkey: Keypair.generate().publicKey,
+            toPubkey: new PublicKey(VELTI_TREASURY_WALLET),
             lamports,
           }),
         ],

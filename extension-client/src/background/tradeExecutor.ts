@@ -15,7 +15,12 @@ import {
   extractFirstSignatureBase58,
   signSerializedVersionedTx,
 } from "../wallet/crypto";
-import { validateVersionedTxPolicy } from "../wallet/txPolicy";
+import {
+  deriveWsolAta,
+  JITO_TIP_ACCOUNTS,
+  VELTI_TREASURY_WALLET,
+  validateVersionedTxPolicy,
+} from "../wallet/txPolicy";
 import type { ApiProxy } from "./apiProxy";
 import type { ConfirmationStore } from "./confirmationStore";
 import type { PositionStore } from "./positionStore";
@@ -183,6 +188,20 @@ export class TradeExecutor {
       const callerCap = BigInt(message.maxSolOutflowLamports);
       if (callerCap < cap) cap = callerCap;
     }
+    const protocolFeeRecipients = new Set<string>([VELTI_TREASURY_WALLET]);
+    if (
+      f.referrerWallet &&
+      BigInt(f.referrerFeeLamports) > 0n &&
+      BigInt(f.referrerFeeLamports) <= BigInt(f.protocolFeeLamports)
+    )
+      protocolFeeRecipients.add(f.referrerWallet);
+    const allowedSwapFundingDestinations =
+      pending.body.side === "buy"
+        ? new Set<string>([
+            deriveWsolAta(pending.body.wallet),
+            pending.body.wallet,
+          ])
+        : new Set<string>([pending.body.wallet]);
     validateVersionedTxPolicy({
       unsignedTxBase64: message.unsignedTxBase64,
       expectedFeePayer: pending.body.wallet,
@@ -190,6 +209,11 @@ export class TradeExecutor {
       maxPriorityFeeLamports: BigInt(pending.body.priorityFeeLamports ?? 0),
       maxProtocolFeeLamports: BigInt(f.protocolFeeLamports),
       maxJitoTipLamports: BigInt(f.jitoTipLamports),
+      maxSwapFundingLamports: pending.body.side === "buy" ? amountLamports : 0n,
+      protocolFeeRecipients,
+      jitoTipRecipients: JITO_TIP_ACCOUNTS,
+      allowedSwapFundingDestinations,
+      requireKnownSystemDestinations: true,
     });
     this.session.assertSession(generation, keypair);
     if (this.state.pendingBuilds.get(message.requestId) !== pending)

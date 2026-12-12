@@ -14,7 +14,10 @@ import { Buffer } from "buffer";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ALLOWED_PROGRAM_IDS,
+  deriveWsolAta,
+  JITO_TIP_ACCOUNTS,
   JUPITER_PROGRAM_ID,
+  VELTI_TREASURY_WALLET,
   validateVersionedTxPolicy,
 } from "../src/wallet/txPolicy";
 
@@ -348,5 +351,71 @@ describe("independent fee budgets", () => {
       maxPriorityFeeLamports: 1000n,
     };
     expect(() => validateVersionedTxPolicy(input)).toThrow("funding budget");
+  });
+  it("rejects arbitrary system transfer destinations even within outflow limit when strict destinations are required", () => {
+    const attacker = Keypair.generate().publicKey;
+    const wsolAta = new PublicKey(deriveWsolAta(payer.publicKey.toBase58()));
+    const tip = new PublicKey([...JITO_TIP_ACCOUNTS][0]!);
+    const treasury = new PublicKey(VELTI_TREASURY_WALLET);
+    const baseInput = {
+      expectedFeePayer: payer.publicKey.toBase58(),
+      maxSolOutflowLamports: 100_000n,
+      maxProtocolFeeLamports: 1_000n,
+      maxJitoTipLamports: 500n,
+      maxPriorityFeeLamports: 0n,
+      maxSwapFundingLamports: 50_000n,
+      protocolFeeRecipients: new Set([VELTI_TREASURY_WALLET]),
+      jitoTipRecipients: JITO_TIP_ACCOUNTS,
+      allowedSwapFundingDestinations: new Set([
+        wsolAta.toBase58(),
+        payer.publicKey.toBase58(),
+      ]),
+      requireKnownSystemDestinations: true,
+    };
+    const validTx = transaction([
+      SystemProgram.transfer({
+        fromPubkey: payer.publicKey,
+        toPubkey: wsolAta,
+        lamports: 50_000n,
+      }),
+      SystemProgram.transfer({
+        fromPubkey: payer.publicKey,
+        toPubkey: treasury,
+        lamports: 1_000n,
+      }),
+      SystemProgram.transfer({
+        fromPubkey: payer.publicKey,
+        toPubkey: tip,
+        lamports: 500n,
+      }),
+    ]);
+    expect(
+      validateVersionedTxPolicy({
+        ...baseInput,
+        unsignedTxBase64: serialize(validTx),
+      }),
+    ).toBeDefined();
+
+    const attackerTx = transaction([
+      SystemProgram.transfer({
+        fromPubkey: payer.publicKey,
+        toPubkey: attacker,
+        lamports: 1_000n,
+      }),
+    ]);
+    expect(() =>
+      validateVersionedTxPolicy({
+        ...baseInput,
+        unsignedTxBase64: serialize(attackerTx),
+      }),
+    ).toThrow("unexpected system transfer destination");
+
+    expect(() =>
+      validateVersionedTxPolicy({
+        ...baseInput,
+        maxSwapFundingLamports: 0n,
+        unsignedTxBase64: serialize(validTx),
+      }),
+    ).toThrow("swap funding exceeds limit");
   });
 });

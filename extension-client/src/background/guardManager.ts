@@ -14,7 +14,11 @@ import {
   type SignedTxResult,
 } from "../shared/messages";
 import { signSerializedVersionedTx } from "../wallet/crypto";
-import { validateVersionedTxPolicy } from "../wallet/txPolicy";
+import {
+  JITO_TIP_ACCOUNTS,
+  VELTI_TREASURY_WALLET,
+  validateVersionedTxPolicy,
+} from "../wallet/txPolicy";
 import type { ApiProxy } from "./apiProxy";
 import type { ConfirmationStore } from "./confirmationStore";
 import { WS_WATCHDOG_ALARM_NAME } from "./constants";
@@ -112,6 +116,13 @@ export class GuardManager {
     )
       throw new Error("Armed exit fees exceed approved limits");
     const approvedTip = BigInt(f.jitoTipLamports);
+    const protocolFeeRecipients = new Set<string>([VELTI_TREASURY_WALLET]);
+    if (
+      f.referrerWallet &&
+      BigInt(f.referrerFeeLamports) > 0n &&
+      BigInt(f.referrerFeeLamports) <= BigInt(f.protocolFeeLamports)
+    )
+      protocolFeeRecipients.add(f.referrerWallet);
     const tx = validateVersionedTxPolicy({
       unsignedTxBase64: event.unsignedTxBase64,
       expectedFeePayer: event.wallet,
@@ -120,6 +131,11 @@ export class GuardManager {
       maxPriorityFeeLamports: priority,
       maxProtocolFeeLamports: BigInt(f.protocolFeeLamports),
       maxJitoTipLamports: approvedTip,
+      maxSwapFundingLamports: 0n,
+      protocolFeeRecipients,
+      jitoTipRecipients: JITO_TIP_ACCOUNTS,
+      allowedSwapFundingDestinations: new Set<string>([event.wallet]),
+      requireKnownSystemDestinations: true,
     });
     if (tx.message.recentBlockhash !== event.recentBlockhash)
       throw new Error("Armed exit blockhash mismatch");

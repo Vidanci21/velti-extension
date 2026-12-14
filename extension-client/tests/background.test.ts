@@ -170,7 +170,7 @@ describe("Solana zero-fee withdrawal & local transfer policy", () => {
     const f = await fixture();
     const payer = new PublicKey(f.solana);
     const recipient = Keypair.generate().publicKey;
-    const rawAmount = 250_000_000n;
+    const rawAmount = 250_000_000n; // 0.25 SOL
     const unsignedTxBase64 = buildUnsignedTx(payer, [
       ComputeBudgetProgram.setComputeUnitLimit({ units: 100_000 }),
       SystemProgram.transfer({
@@ -222,12 +222,14 @@ describe("Solana zero-fee withdrawal & local transfer policy", () => {
       expect(relayed.ok).toBe(true);
       expect(f.api.relaySolanaTx).toHaveBeenCalledTimes(1);
 
+      // Single-use build consumption prevents replay
       const replay = await f.call({
         type: "SIGN_AND_SEND_SOL_TRANSFER",
         requestId: "sol-transfer-1",
       });
       expect(replay.ok).toBe(false);
 
+      // Content script sender cannot initiate withdrawals
       const fromContent = await f.service.handle(
         {
           type: "API_SOL_BUILD_TRANSFER",
@@ -267,7 +269,7 @@ describe("Solana zero-fee withdrawal & local transfer policy", () => {
       usdtMint,
       TOKEN_PROGRAM,
     );
-    const rawAmount = 12_500_000n;
+    const rawAmount = 12_500_000n; // 12.50 USDT
 
     const validSplTx = buildUnsignedTx(payer, [
       ComputeBudgetProgram.setComputeUnitLimit({ units: 150_000 }),
@@ -295,6 +297,7 @@ describe("Solana zero-fee withdrawal & local transfer policy", () => {
       }),
     ).not.toThrow();
 
+    // Hidden SOL fee transfer inside a SOL withdrawal must be rejected
     const hiddenFeeSolTx = buildUnsignedTx(payer, [
       SystemProgram.transfer({
         fromPubkey: payer,
@@ -316,6 +319,7 @@ describe("Solana zero-fee withdrawal & local transfer policy", () => {
       }),
     ).toThrow(/unexpected system transfer destination|exactly one SOL/);
 
+    // Redirecting SPL transfer destination to attacker ATA must be rejected
     const attackerAta = deriveAssociatedTokenAddress(
       attacker,
       usdtMint,

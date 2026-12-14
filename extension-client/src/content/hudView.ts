@@ -2,11 +2,19 @@ import type {
   GuardAutoExitEvent,
   GuardFireArmedExitEvent,
   GuardPriceTickEvent,
-  RiskLevel,
   TokenAnalysisResponse,
   TradingPlatform,
   UserStatsResponse,
 } from "../../../shared-contracts/api-types";
+import {
+  clampHudWidth,
+  DEFAULT_HUD_LAYOUT,
+  DEFAULT_HUD_SETTINGS,
+  type HudGasTier,
+  type HudLayoutState,
+  type HudPriorityFee,
+  type HudTradeSettings,
+} from "../shared/hudConfig";
 import type {
   GuardExecution,
   HudTokenPosition,
@@ -27,21 +35,21 @@ export interface HudModel {
   m: string | null;
   col: boolean;
   vis: boolean;
-  hr: boolean;
+  hr?: boolean;
   an: TokenAnalysisResponse | null;
   ld: boolean;
-  ae: string | null;
-  re: string | null;
+  ae?: string | null;
+  re?: string | null;
   ws: Pick<
     WalletStatusData,
     "exists" | "unlocked" | "publicKey" | "wsConnected"
   >;
-  st: UserStatsResponse | null;
-  ar: boolean;
-  tr: boolean;
-  sl: number;
-  tp: number;
-  slU: number | null;
+  st?: UserStatsResponse | null;
+  ar?: boolean;
+  tr?: boolean;
+  sl?: number;
+  tp?: number;
+  slU?: number | null;
   ep: number | null;
   tk: GuardPriceTickEvent | null;
   bs: number;
@@ -50,100 +58,149 @@ export interface HudModel {
   xe?: GuardExecution;
   to: HudToast | null;
   by: string | null;
-  md: "mock" | "live" | null;
+  md?: "mock" | "live" | null;
+  cfg: HudTradeSettings;
+  lay: HudLayoutState;
+  solPriceUsd?: number;
 }
 export interface HudActions {
   col(v: boolean): void;
   cls(): void;
   cp(): void;
-  rf(): void;
+  cpW?(): void;
+  rf?(): void;
   trd(side: "buy" | "sell", v: number): void;
-  ar(): void;
-  tr(): void;
-  lv(p: TacticalLevelPatch): void;
-  sim(): void;
+  ar?(): void;
+  tr?(): void;
+  lv?(p: TacticalLevelPatch): void;
+  sim?(): void;
   dto(): void;
+  saveCfg?(next: HudTradeSettings): void;
+  saveLay?(next: HudLayoutState): void;
 }
 export interface HudViewHandle {
   render(s: HudModel): void;
+  applyLayout?(lay: HudLayoutState): void;
   destroy(): void;
 }
 
-const BUYS = [0.1, 0.25, 0.5, 1],
-  PCTS = [25, 50, 100],
-  TRAILS = [10, 15, 25],
-  M = Math,
+const M = Math,
   R = M.round,
-  RK: Record<RiskLevel, readonly [string, string, string, string]> = {
-    LOW: ["g1", "cg", "#3c9", "LOW RISK"],
-    MEDIUM: ["y1", "cy", "#fb3", "MEDIUM RISK"],
-    HIGH: ["r1", "cr", "#f54", "HIGH RISK"],
+  F = Number.isFinite,
+  NS = "http://www.w3.org/2000/svg",
+  TB = "velti-trade-btn",
+  PB = "velti-primary-btn",
+  SB = "velti-secondary-btn",
+  SLIPS = [1, 2.5, 5, 10] as const,
+  PRIOS: readonly HudPriorityFee[] = ["fast", "turbo", "ultra"],
+  GASES: readonly HudGasTier[] = ["low", "fast", "max"],
+  IC: Record<string, readonly [string, string?, 1?]> = {
+    gr: [
+      "M1 1h2v2H1zm4 0h2v2H5zM1 6h2v2H1zm4 0h2v2H5zM1 11h2v2H1zm4 0h2v2H5z",
+      "0 0 8 14",
+      1,
+    ],
+    pi: ["M10 2l4 4-3 3 .5 2.5L9 10 5 14l4-4-2.5-2.5L9 7z"],
+    cp: ["M5.5 5.5h7v8h-7zM3.5 10.5h-1v-8h7v1"],
+    ck: ["M3 8.5l3 3 7-7"],
+    ge: [
+      "M10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0-10v2m0 10v2M3 10h2m10 0h2M5 5l1.5 1.5m7 7L15 15M15 5l-1.5 1.5m-7 7L5 15",
+      "0 0 20 20",
+    ],
+    pe: ["M11.5 2l2.5 2.5-8 8-3 1 1-3zM9.5 4l2.5 2.5"],
+    x: ["M4 4l8 8M12 4l-8 8"],
+    bk: ["M12.5 8h-9m4-4L3.5 8l4 4"],
+    cv: ["M3 4.5L6 7.5l3-3", "0 0 12 12"],
+    so: [
+      "M4 14.5h15.5l-2.5 3H1.5zM1.5 8.5H17l2.5 3H4zM4 2.5h15.5l-2.5 3H1.5z",
+      "0 0 24 20",
+      1,
+    ],
+    rz: ["M11 3L3 11M11 7L7 11M11 10.5l-.5.5", "0 0 12 12"],
   };
-type Child = Node | string | false | null | undefined;
-const h = <K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  cls?: string,
-  kids?: Child | readonly Child[],
-  a?: Record<string, string>,
-) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (a) for (const k in a) n.setAttribute(k, a[k]!);
-  if (kids !== undefined)
-    for (const c of Array.isArray(kids) ? kids : [kids]) if (c) n.append(c);
-  return n;
-};
-const d = (
+
+type C = Node | string | false | null | undefined;
+const dc = document,
+  sa = (e: Element, a: Record<string, string>) => {
+    for (const k in a) e.setAttribute(k, a[k]!);
+  },
+  h = <K extends keyof HTMLElementTagNameMap>(
+    t: K,
     c?: string,
-    k?: Child | readonly Child[],
+    k?: C | readonly C[],
     a?: Record<string, string>,
-  ) => h("div", c, k, a),
-  rw = (k: readonly Child[], c = "", a?: Record<string, string>) =>
-    d(`r ${c}`, k, a),
+  ) => {
+    const n = dc.createElement(t);
+    if (c) n.className = c;
+    if (a) sa(n, a);
+    if (k !== undefined)
+      for (const x of Array.isArray(k) ? k : [k]) if (x) n.append(x);
+    return n;
+  },
+  d = (c?: string, k?: C | readonly C[], a?: Record<string, string>) =>
+    h("div", c, k, a),
   sp = (t: string, c?: string) => h("span", c, t),
+  ip = (a: Record<string, string>, c?: string) =>
+    h("input", c, undefined, { type: "text", inputmode: "decimal", ...a }),
   bt = (
     c: string,
-    t: string,
+    k: C | readonly C[],
     fn: () => void,
+    al?: string,
     dis?: boolean,
     a?: Record<string, string>,
   ) => {
-    const b = h("button", c, t, { type: "button", ...a });
+    const b = h("button", c, k, al ? { ...a, "aria-label": al } : a);
+    b.type = "button";
     if (dis) b.disabled = true;
     b.onclick = fn;
     return b;
   },
-  sw = (aria: string, on: boolean, fn: () => void) => {
-    const b = bt("sw", "", fn, false, {
-      role: "switch",
-      "aria-label": aria,
-      "aria-checked": String(on),
+  ns = (t: string) => dc.createElementNS(NS, t),
+  ic = (k: keyof typeof IC, w = 15, ht = w, col?: string) => {
+    const [p, vb = "0 0 16 16", fl] = IC[k]!,
+      s = ns("svg"),
+      e = ns("path");
+    sa(s, {
+      viewBox: vb,
+      width: `${w}`,
+      height: `${ht}`,
+      "aria-hidden": "true",
     });
-    b.append(h("span", "sk"));
-    return b;
+    if (col) s.style.color = col;
+    sa(
+      e,
+      fl
+        ? { d: p, fill: "currentColor" }
+        : {
+            d: p,
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-width": "1.8",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          },
+    );
+    s.appendChild(e);
+    return s;
   },
-  f1 = (v: number) => v.toFixed(1),
-  f2 = (v: number) => v.toFixed(2),
-  stB = (k: string, v: string, c = "") =>
-    d("st", [d("mu", k), d(`m fw ${c}`, v)]),
-  sh = (a: string, n = 4) =>
-    a.length <= n * 2 + 3 ? a : `${a.slice(0, n)}...${a.slice(-n)}`,
-  fmt = (v: number) =>
-    v >= 1e6 ? `${f2(v / 1e6)}M` : v >= 1e3 ? `${f1(v / 1e3)}K` : f2(v),
-  sgn = (v: number) => (v >= 0 ? "+" : "");
+  fx = (v: number, n = 2) => v.toFixed(n),
+  cap = (s: string) => s[0]!.toUpperCase() + s.slice(1),
+  fn0 = (v: number) => (Number.isInteger(v) ? `${v}` : `${+v.toFixed(4)}`),
+  ft = (v: number) =>
+    v >= 1e6
+      ? `${fx(v / 1e6)}M`
+      : v >= 1e3
+        ? `${fx(v / 1e3, 1)}K`
+        : fx(v, v >= 100 ? 0 : 2);
+
 export const usd = (v: number) =>
-  !Number.isFinite(v) || v <= 0
+  !F(v) || v <= 0
     ? "$0.00"
     : v >= 1
-      ? `$${fmt(v)}`
-      : `$${v.toPrecision(4)}`;
-export const ls = (k: string, v?: string) => {
-  try {
-    if (v === undefined) return localStorage.getItem(k);
-    localStorage.setItem(k, v);
-  } catch {}
-  return null;
-};
+      ? `$${v >= 1e6 ? `${fx(v / 1e6)}M` : v >= 1e3 ? `${fx(v / 1e3)}K` : fx(v)}`
+      : `$${v.toPrecision(3)}`;
+
 export const dragEv = (
   on: boolean,
   mv: (e: PointerEvent) => void,
@@ -157,451 +214,652 @@ export const dragEv = (
 };
 
 export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
-  sr.appendChild(h("style", undefined, HUD_STYLES));
+  try {
+    const s0 = new CSSStyleSheet();
+    s0.replaceSync(HUD_STYLES);
+    sr.adoptedStyleSheets = [s0];
+  } catch {
+    sr.appendChild(h("style", undefined, HUD_STYLES));
+  }
+
   const wrap = d("w"),
-    st0 = wrap.style,
-    al = (v: string) => ({ "aria-label": v }),
-    dt = (bg: string) =>
-      h("span", "dt", undefined, { style: `background:${bg}` }),
-    cl = (v: number, m: number) => M.min(M.max(8, m), M.max(8, v));
+    st0 = wrap.style;
   sr.appendChild(wrap);
-  let x = 9e3,
+
+  let md: "m" | "s" | "p" = "m",
+    lay: HudLayoutState = { ...DEFAULT_HUD_LAYOUT },
+    x = 9e3,
     y = 9e3,
+    hp = false,
+    cpOk = false,
+    cpT: ReturnType<typeof setTimeout> | undefined,
     dg: [number, number, number, number, number, boolean] | null = null,
+    rz: [number, number] | null = null,
     raf = 0,
-    pend: HudModel | null = null;
-  const p0 = (ls("ag_p") ?? "").split(",");
-  if (+p0[0]! > 0 && +p0[1]! > 0) [x, y] = [+p0[0]!, +p0[1]!];
-  const pos = () => {
-      x = cl(x, (innerWidth || 1280) - (wrap.offsetWidth || 336) - 8);
-      y = cl(y, (innerHeight || 720) - (wrap.offsetHeight || 42) - 8);
+    last: HudModel | null = null,
+    pend: HudModel | null = null,
+    pf: "b" | "s" | null = null,
+    cD: HudTradeSettings = { ...DEFAULT_HUD_SETTINGS },
+    cS = "",
+    cE: string | null = null,
+    bD: string[] = [],
+    sD: string[] = [],
+    pE: string | null = null;
+
+  const cl = (v: number, mx: number) => M.min(M.max(8, mx), M.max(8, v)),
+    pos = () => {
+      const iw = innerWidth || 1280,
+        ih = innerHeight || 720,
+        w = lay.minimized ? wrap.offsetWidth || 180 : clampHudWidth(lay.width),
+        ht = wrap.offsetHeight || (lay.minimized ? 36 : 330);
+      if (!hp) {
+        x = iw - w - 16;
+        y = M.max(16, ih - ht - 24);
+      }
+      x = cl(x, iw - w - 8);
+      y = cl(y, ih - ht - 8);
       st0.transform = `translate3d(${R(x)}px,${R(y)}px,0)`;
     },
-    mv = (e: PointerEvent) => {
-      if (!dg) return;
-      if (!e.buttons) return up();
-      const dx = e.clientX - dg[0],
-        dy = e.clientY - dg[1];
-      if (dx * dx + dy * dy > 16) dg[4] = 1;
-      x = dg[2] + dx;
-      y = dg[3] + dy;
+    svL = (p: Partial<HudLayoutState>) => {
+      lay = { ...lay, ...p, width: clampHudWidth(p.width ?? lay.width) };
+      if (last) last = { ...last, lay };
+      cb.saveLay?.(lay);
+    },
+    min = (v: boolean) => {
+      svL({ minimized: v });
+      cb.col(v);
+    },
+    onMv = (e: PointerEvent) => {
+      if (!rz && !dg) return;
+      if (!e.buttons) return onUp();
+      if (rz) {
+        const nw = clampHudWidth(rz[1] + e.clientX - rz[0]);
+        if (nw !== lay.width) {
+          lay = { ...lay, width: nw };
+          const c = wrap.querySelector<HTMLElement>(".velti-hud");
+          if (c) {
+            c.style.width = `${nw}px`;
+            c.classList.toggle("nw", nw <= 375);
+          }
+          pos();
+        }
+        return;
+      }
+      const dx = e.clientX - dg![0],
+        dy = e.clientY - dg![1];
+      if (dx * dx + dy * dy > 16) dg![4] = 1;
+      hp = true;
+      x = dg![2] + dx;
+      y = dg![3] + dy;
       raf ||= requestAnimationFrame(() => {
         raf = 0;
         pos();
       });
     },
-    up = () => {
-      if (!dg) return;
-      const [, , , , mv0, isP] = dg;
-      dg = null;
+    onUp = () => {
+      const wasC = dg && !dg[4] && dg[5];
+      if (!rz && !dg) return;
+      const w0 = lay.width;
+      rz = dg = null;
       wrap.className = "w";
-      dragEv(false, mv, up);
+      dragEv(false, onMv, onUp);
       pos();
-      ls("ag_p", `${R(x)},${R(y)}`);
+      svL({ x: R(x), y: R(y), width: w0 });
       if (pend) {
         const p = pend;
         pend = null;
         draw(p);
       }
-      if (isP && !mv0) cb.col(false);
+      if (wasC) min(false);
     },
-    bind = (el: HTMLElement, isP = false) =>
-      (el.onpointerdown = (e) => {
+    capP = (e: HTMLElement, id: number) => {
+      try {
+        e.setPointerCapture(id);
+      } catch {}
+    },
+    bindD = (el: HTMLElement, isC = false) => {
+      el.onpointerdown = (e) => {
         if (
+          lay.pinned ||
           e.button ||
           (e.target as HTMLElement | null)?.closest("button,input")
         )
           return;
         e.preventDefault();
-        dg = [e.clientX, e.clientY, x, y, 0, isP];
+        dg = [e.clientX, e.clientY, x, y, 0, isC];
         wrap.className = "w dg";
-        try {
-          wrap.setPointerCapture(e.pointerId);
-        } catch {}
-        dragEv(true, mv, up);
-      });
-  pos();
-  addEventListener("resize", pos);
+        capP(el, e.pointerId);
+        dragEv(true, onMv, onUp);
+      };
+    },
+    go = (m: "m" | "s" | "p", s: HudModel, f?: "b" | "s") => {
+      if (m === "s") {
+        cD = { ...s.cfg };
+        cS = SLIPS.includes(s.cfg.slippagePct as 1 | 2.5 | 5 | 10)
+          ? ""
+          : fn0(s.cfg.slippagePct);
+        cE = null;
+      } else if (m === "p") {
+        bD = s.cfg.buyPresets.map(fn0);
+        sD = s.cfg.sellPresets.map(fn0);
+        pE = null;
+        pf = f ?? "b";
+      }
+      md = m;
+      draw(s);
+    },
+    wChip = (s: HudModel) => {
+      const pk = s.ws.publicKey;
+      return bt(
+        "wc",
+        [
+          sp(
+            cpOk
+              ? "Copied"
+              : s.ws.unlocked && pk
+                ? pk.length <= 11
+                  ? pk
+                  : `${pk.slice(0, 4)}...${pk.slice(-4)}`
+                : s.ws.exists
+                  ? "Locked"
+                  : "No Wallet",
+          ),
+          ic(cpOk ? "ck" : "cp", 13),
+        ],
+        () => {
+          if (!pk) return;
+          (cb.cpW ?? cb.cp)();
+          cpOk = true;
+          clearTimeout(cpT);
+          if (last) draw(last);
+          cpT = setTimeout(() => {
+            cpOk = false;
+            if (last) draw(last);
+          }, 1400);
+        },
+        "Copy wallet address",
+        !pk,
+      );
+    },
+    hdr = (l: readonly C[], r: readonly C[]) => {
+      const e = d(`h${lay.pinned ? " p" : ""}`, [
+        d("f", [h("span", "gr", ic("gr", 8, 14)), ...l]),
+        d("f", r),
+      ]);
+      bindD(e);
+      return e;
+    };
 
   const draw = (s: HudModel) => {
-    if (dg && s.vis && !s.ex) {
+    last = s;
+    if ((dg || rz) && s.vis && !s.ex) {
       pend = s;
       return;
     }
     pend = null;
     st0.display = s.vis ? "block" : "none";
     if (!s.vis) return wrap.replaceChildren();
-    const {
-        lb,
-        m,
-        col,
-        hr,
-        an,
-        ld,
-        ae,
-        re,
-        ws,
-        st,
-        ar,
-        tr,
-        sl,
-        tp,
-        slU,
-        ep,
-        tk,
-        bs,
-        pos: vp,
-        ex,
-        xe,
-        to,
-        by: busy,
-        md,
-      } = s,
-      armed = ar || tr,
-      dump = Boolean(ex),
-      gs = dump ? "DUMP" : armed ? "ARMED" : "OFF",
-      noPos = vp !== null && vp.token <= 0 && bs <= 0 && ep === null,
-      [rC, rT, rCol, rL] = RK[an?.riskLevel ?? "LOW"];
 
-    if (col) {
-      const pill = d(`p${dump ? " dm" : ""}`, [
-        rw(
-          [
-            dt(dump ? "#f54" : armed ? "#3c9" : an ? rCol : "#4cf"),
-            sp(an?.symbol ?? "Velti", "tr fw"),
-            an
-              ? sp(
-                  `${an.riskLevel} ${an.bundleSharePct.toFixed(0)}%`,
-                  `bg m ${rC}`,
-                )
-              : sp("SOL", "bg c1"),
-            tk && !noPos
-              ? sp(
-                  `${sgn(tk.pnlPct)}${f1(tk.pnlPct)}%`,
-                  `m fw ${tk.pnlPct >= 0 ? "cg" : "cr"}`,
-                )
-              : null,
-          ],
-          "tr",
-        ),
-        bt("b", "Open", () => cb.col(false)),
+    lay = {
+      ...s.lay,
+      width: clampHudWidth(s.lay.width),
+      minimized: s.col || s.lay.minimized,
+    };
+    if (!hp && lay.x !== null && lay.y !== null) {
+      x = lay.x;
+      y = lay.y;
+      hp = true;
+    }
+
+    const cfg = s.cfg,
+      pin = lay.pinned,
+      sym = s.an?.symbol ?? "TOKEN",
+      px = s.tk?.priceUsd ?? s.an?.priceUsd ?? 0;
+
+    if (lay.minimized) {
+      const cp = d(`cp${pin ? " p" : ""}`, [
+        h("span", "gr", ic("gr", 8, 14)),
+        h("span", "dt"),
+        sp("VELTI HUD", "t"),
+        s.m ? sp(sym, "mu") : null,
+        bt("co", "Open", () => min(false), "Open HUD"),
       ]);
-      bind(pill, true);
-      wrap.replaceChildren(pill);
-      pos();
-      return;
+      bindD(cp, true);
+      wrap.replaceChildren(cp);
+      return pos();
     }
 
-    const body: Child[] = [];
-    if (!m) body.push(d("c mu tc", `Open ${lb} token.`));
-    else {
-      const cpB = bt("b", "Copy", () => {
-          cb.cp();
-          cpB.textContent = "✓";
-        }),
-        sc: Child[] = [
-          rw([
-            d("tr", [
-              rw([sp(an?.symbol ?? "SOL", "fw"), sp(an?.name ?? "", "mu tr")]),
-              d("m mu", sh(m, 6)),
-            ]),
-            rw([
-              an ? sp(rL, `bg ${rC}`) : null,
-              cpB,
-              bt("b cc", ld ? "..." : "↻", cb.rf, ld),
-            ]),
-          ]),
-        ];
-      if (ae) sc.push(d("mt cr", ae));
-      else if (ld && !an) sc.push(d("mu mt", "Scanning..."));
-      else if (an) {
-        const bnd = an.bundleSharePct,
-          dev = tk?.devHoldingPct ?? M.min(28, bnd * 0.45),
-          t10 = M.min(98, M.max(bnd + dev, bnd * 1.45 + 12));
-        sc.push(
-          d("bt", [
-            d("bf", undefined, {
-              style: `width:${M.min(100, M.max(rC === "r1" ? 85 : 4, bnd))}%;background:${rCol}`,
-            }),
-          ]),
-          d("g3", [
-            stB("BND", `${f1(bnd)}%`, rT),
-            stB("DEV", `${f1(dev)}%`),
-            stB("TOP10", `${f1(t10)}%`),
-          ]),
-          rw(
-            [
-              sp(
-                `Liq ${usd(an.liquidityUsd)} • ${an.bundledWalletsCount}w`,
-                "m",
-              ),
-              sp(an.cached ? "Synced" : "Live", "m"),
-            ],
-            "mu mt",
-          ),
-          re ? d("mt cy", re) : null,
-        );
-      }
-      body.push(d("c", sc));
-    }
+    const w = clampHudWidth(lay.width),
+      dis = !s.m || s.by !== null,
+      kids: C[] = [],
+      ib = (
+        k: keyof typeof IC,
+        fn: () => void,
+        al: string,
+        on?: boolean,
+        sz = 15,
+      ) => bt(on ? "ib on" : "ib", ic(k, sz), fn, al),
+      clsB = ib("x", () => min(true), "Close HUD"),
+      bkB = ib("bk", () => go("m", s), "Back to Main HUD"),
+      geB = (on?: boolean) =>
+        ib("ge", () => go(on ? "m" : "s", s), "HUD Settings", on, 16),
+      peB = (on?: boolean) =>
+        ib("pe", () => go(on ? "m" : "p", s, "b"), "Edit Presets", on),
+      ftB = (l1: string, f1: () => void, l2: string, f2: () => void) =>
+        d("ft g2", [bt(SB, l1, f1), bt(PB, l2, f2)]),
+      sw = (l: string, on: boolean, fn: () => void, al = l, c = "tc") =>
+        d(c, [
+          sp(l, "tl"),
+          bt("sw", h("span", "sk"), fn, al, false, {
+            role: "switch",
+            "aria-checked": `${on}`,
+          }),
+        ]);
 
-    const bps = st?.currentTier.bps,
-      dis = !m || busy !== null,
-      bl = (k: string, t: string) => (busy === k ? "..." : t);
-    body.push(
-      d("c", [
-        rw(
-          [
-            sp(
-              bps !== undefined
-                ? `Fee ${f2(bps / 100)}% (${bps} bps)`
-                : `${lb} Trade`,
-              "m",
-            ),
-            sp(`Saved $${f2(st?.totalSavedUsd ?? 0)}`, "m fw cg"),
-          ],
-          "mu",
-        ),
-        ws.unlocked && vp
-          ? rw(
-              [
-                sp(
-                  `Vault ${vp.sol.toFixed(3)} SOL`,
-                  `m fw ${vp.sol > 0 ? "cg" : "cy"}`,
-                ),
-                sp(
-                  vp.token > 0
-                    ? `Pos ${fmt(vp.token)} (${usd(vp.tokenUsd)})`
-                    : "Pos 0",
-                  `m ${vp.token > 0 ? "cc" : "mu"}`,
-                ),
-              ],
-              "mu mt",
-            )
-          : null,
-        d(
-          "g4 mt",
-          BUYS.map((v) =>
-            bt(
-              "bc m",
-              bl(`buy-${v}`, `Buy ${v} SOL`),
-              () => cb.trd("buy", v),
-              dis,
-            ),
-          ),
-        ),
-        d("g4 mt", [
-          ...PCTS.map((p) =>
-            bt(
-              "bs m",
-              bl(`sell-${p}`, `${p}%`),
-              () => cb.trd("sell", p),
-              dis,
-              al(`Sell ${p}%`),
-            ),
-          ),
-          bt(
-            "bx",
-            bl("sell-100", "⚡ Exit"),
-            () => cb.trd("sell", 100),
-            dis,
-            al("Exit 100%"),
-          ),
-        ]),
-      ]),
-    );
-
-    const gk: Child[] = [
-      rw([
-        d(undefined, [d("fw", "Anti-Rug Guard"), d("mu", ">15% dump exit")]),
-        sw("Anti-Rug Guard", ar, cb.ar),
-      ]),
-      rw(
-        [
-          d(undefined, [
-            d("fw", "Trailing Stop & TP"),
-            d("cs", [
-              ...TRAILS.map((p) =>
-                bt(`ch m${sl === p ? " r1" : ""}`, `-${p}%`, () =>
-                  cb.lv({ trailingStopPct: p }),
-                ),
-              ),
-              ...PCTS.map((p) =>
-                bt(`ch m${tp === p ? " g1" : ""}`, `+${p}%`, () =>
-                  cb.lv({ takeProfitPct: p }),
-                ),
-              ),
-            ]),
-          ]),
-          sw("Trailing Stop", tr, cb.tr),
-        ],
-        "sep",
-      ),
-    ];
-
-    const ref = ep ?? an?.priceUsd ?? tk?.priceUsd ?? 0,
-      tpU = ref > 0 ? ref * (1 + tp / 100) : 0,
-      slP = slU && slU > 0 ? slU : ref > 0 ? ref * (1 - sl / 100) : 0;
-    if (m)
-      gk.push(
-        d("g3 mt", [
-          stB(
-            ep || (vp && vp.token > 0) ? "ENTRY" : "REF ~",
-            ref > 0 ? usd(ref) : "—",
-            "cc",
-          ),
-          stB(`TP +${R(tp)}%`, tpU > 0 ? usd(tpU) : "—", "cg"),
-          stB(`STOP -${R(sl)}%`, slP > 0 ? usd(slP) : "—", "cr"),
-        ]),
-      );
-
-    if (!hr) {
-      const inp = (
-        a: string,
-        v: number,
-        mx: number,
-        fn: (n: number) => void,
-      ) => {
-        const i = h("input", "in m", undefined, {
-          type: "number",
-          min: "1",
-          max: `${mx}`,
-          "aria-label": a,
-        });
-        i.value = `${R(v)}`;
-        i.onchange = () => {
-          const n = +i.value;
-          if (n >= 1 && n <= mx) fn(n);
-        };
-        return i;
-      };
-      gk.push(
-        rw(
-          [
-            sp("Levels", "m"),
-            rw([
-              sp("TP%"),
-              inp("Inline TP %", tp, 1e4, (n) => cb.lv({ takeProfitPct: n })),
-              sp("SL%"),
-              inp("Inline Stop %", sl, 95, (n) =>
-                cb.lv({
-                  trailingStopPct: n,
-                  ...(ref > 0 ? { stopLossPriceUsd: ref * (1 - n / 100) } : {}),
-                }),
-              ),
-            ]),
-          ],
-          "mu sep",
-          { "data-testid": "inline-level-fallback" },
-        ),
-      );
-    }
-    if (tk) {
-      const ps = (M.max(bs, 0) * tk.pnlPct) / 100,
-        pc = `${sgn(tk.pnlPct)}${f1(tk.pnlPct)}%`;
-      gk.push(
-        rw(
-          [
-            sp(usd(tk.priceUsd)),
-            noPos
-              ? sp(`Watch ${pc} (0 pos)`, "mu")
-              : sp(
-                  `PnL ${pc} (${sgn(ps)}${ps.toFixed(3)} SOL)`,
-                  `fw ${tk.pnlPct >= 0 ? "cg" : "cr"}`,
-                ),
-            sp(`Dev ${f1(tk.devHoldingPct)}%`),
-          ],
-          "m mu sep",
-        ),
-      );
-    }
-    if (m && md === "mock")
-      gk.push(
-        bt(
-          "b mt cy w1",
-          busy === "sim" ? "..." : "Test Rug Alert (WS Auto-Exit)",
-          cb.sim,
-          busy !== null || !ws.unlocked || !armed,
-        ),
-      );
-    body.push(d("c", gk));
-
-    if (to)
-      body.push(
-        d(`to ${to.k === "s" ? "g1" : to.k === "e" ? "r1" : "c1"}`, [
-          rw([sp(to.t, "fw"), bt("b", "✕", cb.dto)]),
-          d("mu", to.d),
-        ]),
-      );
-
-    const hd = d("hd", [
-      rw([
-        d("em", "AG"),
-        d(undefined, [
-          rw([sp("Velti", "fw"), sp(lb, "bg c1")]),
-          rw(
-            [
-              dt(ws.wsConnected ? "#3c9" : "#fb3"),
-              sp(
-                ws.unlocked && ws.publicKey
-                  ? sh(ws.publicKey)
-                  : ws.exists
-                    ? "Locked"
-                    : "No Wallet",
-                "m",
-              ),
-            ],
-            "mu j",
-          ),
-        ]),
-      ]),
-      rw([
-        sp(gs, `bg m ${gs === "DUMP" ? "r1" : gs === "ARMED" ? "g1" : ""}`),
-        bt("b", "—", () => cb.col(true)),
-        bt("b", "✕", cb.cls, false, al("Close HUD")),
-      ]),
-    ]);
-    bind(hd);
-
-    const dk: Child[] = [];
-    if (ex) {
+    if (s.ex) {
       const es =
-        xe?.status === "signed"
+        s.xe?.status === "signed"
           ? "Signed"
-          : xe?.status === "locked"
+          : s.xe?.status === "locked"
             ? "Locked"
             : "Failed";
-      dk.push(
+      kids.push(
         d("al", [
-          rw([
-            sp(`DUMP −${f1(M.abs(ex.dumpPct))}%`, "fw"),
-            sp(new Date(ex.timestamp).toLocaleTimeString(), "m"),
-          ]),
-          d(
-            undefined,
-            `${ex.type} • ${ex.reason} • ${es} ${ex.type === "FIRE_ARMED_EXIT" ? 100 : ex.sellPct}%`,
+          sp(
+            `Auto-Exit ${es} (${s.ex.reason} -${fx(M.abs(s.ex.dumpPct), 1)}%)`,
           ),
-          bt(
-            "bx",
-            busy === "sell-100" ? "..." : "⚡ Exit 100%",
-            () => cb.trd("sell", 100),
-            dis,
-          ),
+          bt("co", "Exit 100%", () => cb.trd("sell", 100), undefined, dis),
         ]),
       );
     }
-    dk.push(hd, d("bd", body));
-    wrap.replaceChildren(
-      d(`d${dump ? " dm" : ""}`, dk, { id: "axiom-guard-hud-container" }),
-    );
+
+    if (md === "s") {
+      const ci = ip(
+        { placeholder: "Custom %", "aria-label": "Custom slippage percent" },
+        `cs${cS ? " on" : ""}`,
+      );
+      ci.value = cS;
+      ci.oninput = () => {
+        cS = ci.value;
+        const n = +cS,
+          ok = F(n) && n >= 0.1 && n <= 99;
+        cE = !cS.trim() || ok ? null : "Slippage 0.1%–99%";
+        if (ok) setC({ slippagePct: R(n * 100) / 100 }, 0);
+        ci.classList.toggle("on", Boolean(cS.trim()) && ok);
+      };
+      const seg = <T extends string>(
+          opts: readonly T[],
+          cur: T,
+          fn: (v: T) => void,
+        ) =>
+          d(
+            "seg",
+            opts.map((id) =>
+              bt(`sg${cur === id ? " on" : ""}`, cap(id), () => {
+                fn(id);
+                draw(s);
+              }),
+            ),
+          ),
+        rw = (l: string, k: C, x = "") => d(`rw${x}`, [sp(l, "sn"), k]),
+        setC = (p: Partial<HudTradeSettings>, r = 1) => {
+          cD = { ...cD, ...p };
+          if (r) draw(s);
+        };
+      kids.push(
+        hdr([bkB, sp("HUD SETTINGS", "t")], [geB(true), clsB]),
+        d("sbd", [
+          rw(
+            "Slippage",
+            d("f6", [
+              d(
+                "seg",
+                SLIPS.map((v) =>
+                  bt(
+                    `sg pct${!cS && cD.slippagePct === v ? " on" : ""}`,
+                    `${fn0(v)}%`,
+                    () => {
+                      cS = "";
+                      cE = null;
+                      setC({ slippagePct: v });
+                    },
+                  ),
+                ),
+              ),
+              ci,
+            ]),
+          ),
+          rw(
+            "Priority Fee",
+            seg(PRIOS, cD.priorityFee, (v) => setC({ priorityFee: v }, 0)),
+          ),
+          rw(
+            "Gas",
+            seg(GASES, cD.gas, (v) => setC({ gas: v }, 0)),
+            " l",
+          ),
+        ]),
+        d(
+          "tg g3",
+          (
+            [
+              ["MEV Protect", "mevProtect"],
+              ["Auto-Retry", "autoRetry"],
+              ["Instant Sell", "instantSell"],
+            ] as const
+          ).map(([l, k]) => sw(l, cD[k], () => setC({ [k]: !cD[k] }))),
+        ),
+        cE ? d("er", cE) : null,
+        ftB(
+          "Reset",
+          () => {
+            cD = {
+              ...DEFAULT_HUD_SETTINGS,
+              buyPresets: cfg.buyPresets,
+              sellPresets: cfg.sellPresets,
+            };
+            cS = "";
+            cE = null;
+            cb.saveCfg?.(cD);
+            draw({ ...s, cfg: cD });
+          },
+          "Save Settings",
+          () => {
+            if (cE) return draw(s);
+            cb.saveCfg?.(cD);
+            go("m", { ...s, cfg: cD });
+          },
+        ),
+      );
+    } else if (md === "p") {
+      let fEl: HTMLInputElement | null = null;
+      const sls = (
+        arr: string[],
+        suf: string,
+        lo: number,
+        hi: number,
+        fk: "b" | "s",
+        al: string,
+      ) =>
+        d(
+          "g4",
+          [0, 1, 2, 3].map((i) => {
+            const inp = ip({
+              "aria-label": `${al} ${i + 1} ${suf === "%" ? "percent" : suf}`,
+            });
+            inp.value = arr[i]!;
+            inp.oninput = () => {
+              arr[i] = inp.value;
+              const n = +inp.value;
+              inp.parentElement?.classList.toggle(
+                "bd",
+                !F(n) || n < lo || n > hi,
+              );
+            };
+            if (i === 0 && pf === fk) fEl = inp;
+            return d("sl", [inp, sp(suf, suf === "%" ? "u pct" : "u")]);
+          }),
+        );
+      kids.push(
+        hdr(
+          [bkB, sp("EDIT PRESETS", "t"), h("span", "dt")],
+          [wChip(s), geB(), peB(true), clsB],
+        ),
+        d("pb", [
+          d("", [
+            d("sh", [
+              d("f6", [sp("Buy Amounts", "lb"), sp("SOL", "mu")]),
+              sp("Click any slot to edit", "mu"),
+            ]),
+            sls(bD, "SOL", 1e-4, 1e3, "b", "Buy preset"),
+          ]),
+          d("", [
+            d("sh", [d("f6", [sp("Sell Percentages", "lb"), sp("%", "pct")])]),
+            sls(sD, "%", 1, 100, "s", "Sell preset"),
+          ]),
+        ]),
+        pE ? d("er", pE) : null,
+        ftB(
+          "Cancel",
+          () => {
+            pE = null;
+            go("m", s);
+          },
+          "Save Presets",
+          () => {
+            const bn = bD.map((v) => +v.trim()),
+              sn = sD.map((v) => +v.trim());
+            pE = bn.some((n) => !F(n) || n <= 0 || n > 1e3)
+              ? "Buy amounts must be > 0"
+              : sn.some((n) => !F(n) || n < 1 || n > 100)
+                ? "Sell % must be between 1% and 100%"
+                : null;
+            if (pE) return draw(s);
+            const nc: HudTradeSettings = {
+              ...cfg,
+              buyPresets: [bn[0]!, bn[1]!, bn[2]!, bn[3]!],
+              sellPresets: [sn[0]!, sn[1]!, sn[2]!, sn[3]!],
+            };
+            cb.saveCfg?.(nc);
+            go("m", { ...s, cfg: nc });
+          },
+        ),
+      );
+      if (fEl) {
+        const t: HTMLInputElement = fEl;
+        pf = null;
+        queueMicrotask(() => {
+          t.focus();
+          t.setSelectionRange(99, 99);
+        });
+      }
+    } else {
+      const solB = s.pos?.sol ?? 0,
+        solP = s.solPriceUsd && s.solPriceUsd > 0 ? s.solPriceUsd : 150,
+        tokQ = s.pos?.token ?? 0,
+        tokU = s.pos?.tokenUsd ?? 0,
+        tokS = tokU > 0 ? tokU / solP : 0,
+        dPct = s.tk?.pnlPct ?? 0,
+        hasP = tokQ > 0 || s.bs > 0,
+        inv = M.max(s.bs, 0),
+        cur =
+          tokS > 0
+            ? tokS
+            : inv > 0 && s.tk
+              ? M.max(0, inv * (1 + s.tk.pnlPct / 100))
+              : inv,
+        net = hasP ? cur - inv : 0,
+        pPct =
+          hasP && inv > 0 ? (net / inv) * 100 : hasP && s.tk ? s.tk.pnlPct : 0,
+        on = (b: boolean) => (b ? "On" : "Off"),
+        ar = cfg.antiRugEnabled,
+        mlB = (k: C | readonly C[]) =>
+          bt("ml", k, () => go("s", s), "HUD Settings"),
+        sec = (
+          c: string,
+          l: string,
+          fk: "b" | "s",
+          al: string,
+          ex: C,
+          srC: C | readonly C[],
+          btns: readonly C[],
+          ml: C | readonly C[],
+        ) =>
+          d(c, [
+            d("sh", [
+              d("f6", [
+                sp(l, "lb"),
+                bt("eb", ic("pe", 13), () => go("p", s, fk), al),
+                ex,
+              ]),
+              d("sr", srC),
+            ]),
+            d("g4", btns),
+            mlB(ml),
+          ]);
+
+      kids.push(
+        hdr(
+          [
+            sp("VELTI HUD", "t"),
+            bt(
+              `ib${pin ? " po" : ""}`,
+              ic("pi", 14),
+              () => {
+                svL({ pinned: !pin });
+                draw({ ...s, lay });
+              },
+              "Pin HUD",
+              false,
+              { "aria-pressed": `${pin}` },
+            ),
+            h("span", "dt"),
+          ],
+          [wChip(s), geB(), peB(), clsB],
+        ),
+        d("tr", [
+          d("tp", [
+            d("av", [
+              sym[0]!.toUpperCase(),
+              d("am", ic("so", 7, 6, "#FFFFFF")),
+            ]),
+            sp(sym, "sy"),
+            sp(px > 0 ? usd(px) : "$0.00", "px"),
+            sp(`${dPct >= 0 ? "+" : ""}${fx(dPct, 1)}%`, "px pct"),
+            ic("cv", 11),
+          ]),
+          d("sb", [ic("so", 15, 12, "#FF4D00"), sp(`${fx(solB)} SOL`)]),
+        ]),
+        sec(
+          "sc",
+          "Buy",
+          "b",
+          "Edit Buy Presets",
+          sp("SOL Preset", "mu"),
+          ["SOL Bal: ", h("b", undefined, fx(solB))],
+          cfg.buyPresets.map((v) =>
+            bt(
+              TB,
+              s.by === `buy-${v}` ? "..." : [sp(fn0(v)), sp("SOL", "u")],
+              () => cb.trd("buy", v),
+              `Buy ${fn0(v)} SOL`,
+              dis,
+            ),
+          ),
+          [
+            "Slippage: ",
+            sp(`${fn0(cfg.slippagePct)}%`, "pct"),
+            ` · Priority: ${cap(cfg.priorityFee)} · MEV Protect: ${on(cfg.mevProtect)}`,
+          ],
+        ),
+        sec(
+          "sc s2",
+          "Sell",
+          "s",
+          "Edit Sell Presets",
+          null,
+          [
+            "Position: ",
+            ...(tokQ > 0
+              ? [
+                  h("b", undefined, `${ft(tokQ)} ${sym} (${usd(tokU)})`),
+                  " · ",
+                  h("b", undefined, `≈ ${fx(tokS)} SOL`),
+                ]
+              : [h("b", undefined, `0 ${sym}`)]),
+          ],
+          cfg.sellPresets.map((v, i) =>
+            bt(
+              i === 3 ? `${PB} pct` : `${TB} pct`,
+              s.by === `sell-${v}` ? "..." : `${fn0(v)}%`,
+              () => cb.trd("sell", v),
+              `Sell ${fn0(v)}%`,
+              dis,
+            ),
+          ),
+          `Auto-Retry: ${on(cfg.autoRetry)} · ${cfg.instantSell ? "Instant Sell" : "Instant Sell: Off"} · Gas: ${cap(cfg.gas)}`,
+        ),
+        s.to
+          ? d(`to${s.to.k === "e" ? " e" : ""}`, [
+              d("", [h("b", undefined, s.to.t), sp(s.to.d)]),
+              bt("ib", ic("x"), cb.dto, "Dismiss"),
+            ])
+          : null,
+        sw(
+          `Anti-Rug · ${ar ? (hasP && s.ws.wsConnected ? "Armed" : "On") : "Off"}`,
+          ar,
+          () => cb.ar?.(),
+          "Anti-Rug Protection",
+          "ar",
+        ),
+        d("pw", [
+          d("pn", [
+            d("pc", [d("pk", "INVESTED"), d("pv", `${fx(inv)} SOL`)]),
+            d("pc", [d("pk", "CURRENT"), d("pv", `${fx(cur)} SOL`)]),
+            d("pc", [
+              d("pk", "NET P&L (SOL)"),
+              d(
+                "pv",
+                !hasP || (M.abs(net) < 1e-4 && M.abs(pPct) < 0.05)
+                  ? [sp("0.00 SOL ", "fl"), sp("(0.0%)", "pct")]
+                  : [
+                      sp(
+                        `${net >= 0 ? "▲ +" : "▼ -"}${fx(M.abs(net))} SOL `,
+                        net >= 0 ? "up" : "dn",
+                      ),
+                      sp(
+                        `(${net >= 0 ? "+" : "-"}${fx(M.abs(pPct), 1)}%)`,
+                        "pct",
+                      ),
+                    ],
+              ),
+            ]),
+          ]),
+        ]),
+      );
+    }
+
+    const rzg = d(`rz${pin ? " p" : ""}`, ic("rz", 10), {
+      "data-testid": "hud-resize-grip",
+      "aria-label": "Resize HUD",
+    });
+    rzg.onpointerdown = (e) => {
+      if (pin || e.button) return;
+      e.preventDefault();
+      e.stopPropagation();
+      rz = [e.clientX, lay.width];
+      wrap.className = "w rz0";
+      capP(rzg, e.pointerId);
+      dragEv(true, onMv, onUp);
+    };
+    kids.push(rzg);
+
+    const card = d(`velti-hud${w <= 375 ? " nw" : ""}`, kids, {
+      id: "velti-hud-container",
+      "data-view": md,
+    });
+    card.style.width = `${w}px`;
+    wrap.replaceChildren(card);
     pos();
   };
 
+  addEventListener("resize", pos);
   return {
     render: draw,
+    applyLayout(n: HudLayoutState) {
+      lay = { ...n, width: clampHudWidth(n.width) };
+      hp = n.x !== null && n.y !== null;
+      if (hp) {
+        x = n.x!;
+        y = n.y!;
+      }
+      if (!n.minimized) md = "m";
+      if (last) draw({ ...last, lay, col: n.minimized });
+    },
     destroy() {
       if (raf) cancelAnimationFrame(raf);
-      up();
+      clearTimeout(cpT);
+      onUp();
       removeEventListener("resize", pos);
       wrap.remove();
     },

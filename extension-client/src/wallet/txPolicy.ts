@@ -54,7 +54,7 @@ export interface VersionedTxPolicyInput {
   readonly maxProtocolFeeLamports?: bigint;
   readonly maxJitoTipLamports?: bigint;
   readonly maxSwapFundingLamports?: bigint;
-
+  /** Trusted destinations supplied independently of the untrusted transaction. */
   readonly protocolFeeRecipients?: ReadonlySet<string>;
   readonly jitoTipRecipients?: ReadonlySet<string>;
   readonly allowedSwapFundingDestinations?: ReadonlySet<string>;
@@ -65,6 +65,7 @@ const reject = (reason: string): never => {
   throw new Error(`Transaction policy: ${reason}`);
 };
 
+/** Validate the exact wire transaction immediately before locally signing it. */
 export function validateVersionedTxPolicy(
   input: VersionedTxPolicyInput,
 ): VersionedTransaction {
@@ -147,6 +148,8 @@ export function validateVersionedTxPolicy(
     const program = programs[index];
     const data = Buffer.from(instruction.data);
     if (program === SYSTEM) {
+      // Reject other system operations: createAccount, transferWithSeed, nonce
+      // withdrawals, assignment, etc. can debit or delegate wallet authority.
       if (
         data.length !== 12 ||
         data.readUInt32LE(0) !== 2 ||
@@ -218,6 +221,9 @@ export function validateVersionedTxPolicy(
         /* bounded account data */
       } else reject("unsupported compute budget");
     } else if (program === TOKEN || program === TOKEN_2022) {
+      // Direct transfers can drain existing token/WSOL balances independently of
+      // the SOL funding cap. Swaps transfer through the approved router CPI.
+      // Reject transfers, approvals, authority changes and unknown operations.
       const tag = data[0];
       if (
         tag === 17 &&
@@ -267,7 +273,9 @@ export function validateVersionedTxPolicy(
     swapFunding > input.maxSwapFundingLamports
   )
     reject("swap funding exceeds limit");
-
+  // Without trusted recipient sets, enforce the aggregate transfer budget and
+  // reserve the independently configured priority budget. This also supports
+  // swap funding included in maxSolOutflowLamports without guessing recipients.
   if (
     input.maxProtocolFeeLamports !== undefined &&
     input.maxJitoTipLamports !== undefined &&
@@ -302,7 +310,7 @@ export interface SolanaTransferPolicyInput {
   readonly expectedFeePayer: string;
   readonly expectedRecipient: string;
   readonly expectedRawAmount: bigint;
-
+  /** Omit for native SOL; provide mint address for SPL / Token-2022 transfer. */
   readonly expectedTokenMint?: string;
   readonly expectedTokenProgramId?: string;
   readonly expectedDecimals?: number;
@@ -322,6 +330,10 @@ export function deriveAssociatedTokenAddress(
   return ata;
 }
 
+/**
+ * Strictly validate a zero-protocol-fee native SOL or SPL/Token-2022 withdrawal
+ * transaction immediately before locally signing it.
+ */
 export function validateSolanaTransferPolicy(
   input: SolanaTransferPolicyInput,
 ): VersionedTransaction {

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 110" fill="none">
+  <!-- Hard-offset orange backing (0px blur) -->
+  <polygon points="26,31 99,21 83,92 55,96" fill="#FF4D00"/>
+  <!-- Warm bone-paper trapezoid cutout -->
+  <polygon points="18,25 91,15 75,86 47,90" fill="#EAE5DC"/>
+  <!-- Subtle dry-ink paper specks -->
+  <circle cx="62" cy="27" r="0.9" fill="#C7BFA9"/>
+  <circle cx="32" cy="44" r="0.8" fill="#C7BFA9"/>
+  <circle cx="77" cy="59" r="0.9" fill="#C7BFA9"/>
+  <circle cx="46" cy="72" r="0.8" fill="#C7BFA9"/>
+  <!-- High-contrast serif V tilted to match top edge (-7.8deg) -->
+  <g transform="rotate(-7.8 55 52)">
+    <path
+      d="M27 30H53V34.5L47.5 36.2L57.5 68.5L68.5 36.2L63 34.5V30H82V34.5L75.5 36.5L60.2 80H52.2L34.5 36.5L27 34.5V30Z"
+      fill="#1D1C1A"
+    />
+  </g>
+</svg>

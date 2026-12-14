@@ -601,7 +601,7 @@ describe("pre-signed guard exits and backend relaying", () => {
     const f = await fixture();
     await f.unlock();
     await f.subscribe();
-
+    // PREPARE arrives on an authenticated socket; its session already has a JWT.
     expect(
       await f.call({ type: "API_BALANCES", wallet: f.wallet }),
     ).toMatchObject({ ok: true });
@@ -766,7 +766,7 @@ describe("pre-signed guard exits and backend relaying", () => {
       jitoTipLamports: 10_000,
     });
     const sign = vi.spyOn(walletCrypto, "signSerializedVersionedTx");
-
+    // Tip above approved limit must still be rejected.
     await f.delivered(
       f.prepare({
         armId: "arm-over-tip",
@@ -777,7 +777,7 @@ describe("pre-signed guard exits and backend relaying", () => {
       }),
     );
     expect(sign).not.toHaveBeenCalled();
-
+    // Tip below approved limit (e.g. "0") is permitted under upper-bound check.
     await f.delivered(
       f.prepare({
         armId: "arm-zero-tip",

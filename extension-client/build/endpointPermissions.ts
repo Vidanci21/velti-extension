@@ -1,3 +1,4 @@
+/** Chrome host match patterns scope access to a host, across its ports. */
 export function endpointPermissions(
   endpoints: readonly string[],
   requireTls = false,

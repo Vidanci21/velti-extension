@@ -4,17 +4,26 @@ import {
   type BuildSolanaTransferResponse,
   type BuildTxResponse,
   type ChainBalancesResponse,
-  FEE_TIER_CONFIGS,
   type GuardAutoExitEvent,
   type GuardPriceTickEvent,
-  type HealthResponse,
   PLATFORM_LABELS,
-  REFERRAL_PROGRAM_CONFIG,
   type TradingPlatform,
   type UserStatsResponse,
 } from "../../../shared-contracts/api-types";
 import { resolveAdapter } from "../adapters";
 import { isValidSolanaPublicKey } from "../shared/base58";
+import {
+  DEFAULT_HUD_LAYOUT,
+  DEFAULT_HUD_SETTINGS,
+  HUD_SETTINGS_KEY,
+  type HudTradeSettings,
+  loadHudLayout,
+  loadHudSettings,
+  sanitizeHudSettings,
+  saveHudLayout,
+  saveHudSettings,
+  slippagePctToBps,
+} from "../shared/hudConfig";
 import {
   type GuardExecution,
   isHudGuardEventBroadcast,
@@ -28,23 +37,28 @@ import {
 } from "../shared/popupProtocol";
 import { evaluateVaultPassword } from "../wallet/passwordPolicy";
 import { GuardAlertBanner } from "./components/GuardAlertBanner";
-import { SeedBackupCard } from "./components/SeedBackupCard";
-import { TransferPanel } from "./components/TransferPanel";
-import { VaultGate } from "./components/VaultGate";
-import { VaultHeader } from "./components/VaultHeader";
-import { type ExportKind, VaultSettings } from "./components/VaultSettings";
-import { getExtensionVersion, isRemoteVersionNewer } from "./versionUtils";
-
-type ThemeMode = "light" | "dark";
-const THEME_KEY = "axiom_guard_theme";
-
-const loadTheme = (): ThemeMode => {
-  try {
-    return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
-  } catch {
-    return "light";
-  }
-};
+import type { BalanceCurrencyMode } from "./components/OdometerBalance";
+import { OnboardingScreen } from "./components/onboarding/OnboardingScreen";
+import { AssetDetailScreen } from "./components/screens/AssetDetailScreen";
+import { CreatePasswordScreen } from "./components/screens/CreatePasswordScreen";
+import {
+  type DashboardAssetItem,
+  DashboardScreen,
+} from "./components/screens/DashboardScreen";
+import { DepositScreen } from "./components/screens/DepositScreen";
+import { FeeTierScreen } from "./components/screens/FeeTierScreen";
+import { ImportWalletScreen } from "./components/screens/ImportWalletScreen";
+import { RecoveryPhraseScreen } from "./components/screens/RecoveryPhraseScreen";
+import { SettingsScreen } from "./components/screens/SettingsScreen";
+import { UnlockVaultScreen } from "./components/screens/UnlockVaultScreen";
+import { WithdrawScreen } from "./components/screens/WithdrawScreen";
+import type { ExportKind } from "./components/VaultSettings";
+import {
+  loadVeltiUiSettings,
+  loadVeltiUiSettingsSync,
+  saveVeltiUiSettings,
+  type VeltiUiSettings,
+} from "./utils/veltiSettings";
 
 const shorten = (addr: string, head = 5, tail = 4): string =>
   addr.length <= head + tail + 3
@@ -71,35 +85,64 @@ const DEFAULT_STATUS: WalletStatusData = {
   unlockedAt: null,
 };
 
-export function Popup(): React.ReactElement {
-  const [theme, setTheme] = useState<ThemeMode>(loadTheme);
+type OnboardingRoute =
+  | "onboarding"
+  | "create-password"
+  | "import-wallet"
+  | "import-password";
+
+type AppRoute =
+  | "dashboard"
+  | "fee-tier"
+  | "asset-detail"
+  | "deposit"
+  | "withdraw"
+  | "settings";
+
+export interface PopupProps {
+  readonly onImportWallet?: () => void;
+}
+
+export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
   const [status, setStatus] = useState<WalletStatusData>(DEFAULT_STATUS);
-  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [onboardingRoute, setOnboardingRoute] =
+    useState<OnboardingRoute>("onboarding");
+  const [appRoute, setAppRoute] = useState<AppRoute>("dashboard");
+  const [selectedAssetDetail, setSelectedAssetDetail] =
+    useState<DashboardAssetItem | null>(null);
+  const [currencyMode, setCurrencyMode] = useState<BalanceCurrencyMode>("USD");
+  const [uiSettings, setUiSettings] = useState<VeltiUiSettings>(
+    loadVeltiUiSettingsSync,
+  );
+  const [hudSettings, setHudSettings] =
+    useState<HudTradeSettings>(DEFAULT_HUD_SETTINGS);
+
   const [stats, setStats] = useState<UserStatsResponse | null>(null);
   const [preferences, setPreferences] = useState<WalletPreferences | null>(
     null,
   );
   const [balances, setBalances] = useState<ChainBalancesResponse | null>(null);
+
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [referralInput, setReferralInput] = useState("");
+  const [pendingImportSecret, setPendingImportSecret] = useState<string | null>(
+    null,
+  );
   const [unlockPassword, setUnlockPassword] = useState("");
   const [createdMnemonic, setCreatedMnemonic] = useState<string | null>(null);
-  const [transferMode, setTransferMode] = useState<
-    "deposit" | "withdraw" | null
-  >(null);
+
   const [sendAsset, setSendAsset] = useState("native");
   const [sendRecipient, setSendRecipient] = useState("");
   const [sendAmount, setSendAmount] = useState("");
   const [pendingBuild, setPendingBuild] =
     useState<BuildSolanaTransferResponse | null>(null);
   const [lastTxUrl, setLastTxUrl] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+
   const [exportKind, setExportKind] = useState<ExportKind>(null);
   const [exportPassword, setExportPassword] = useState("");
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
-  const [updateDismissed, setUpdateDismissed] = useState(false);
-  const [ticksByMint, setTicksByMint] = useState<
+
+  const [, setTicksByMint] = useState<
     Readonly<Record<string, GuardPriceTickEvent>>
   >({});
   const [activeAlert, setActiveAlert] = useState<GuardAutoExitEvent | null>(
@@ -111,8 +154,9 @@ export function Popup(): React.ReactElement {
     readonly label: string;
   } | null>(null);
   const [copiedTarget, setCopiedTarget] = useState<
-    "address" | "deposit" | "ref" | "secret" | "mnemonic" | null
+    "address" | "deposit" | "secret" | "mnemonic" | null
   >(null);
+
   const [busy, setBusy] = useState(false);
   const [hudBusy, setHudBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -122,34 +166,145 @@ export function Popup(): React.ReactElement {
     undefined,
   );
   const buildSeqRef = useRef(0);
-  const localVersion = getExtensionVersion();
 
-  const refreshAll = useCallback(async () => {
+  useEffect(() => {
+    let active = true;
+    void loadVeltiUiSettings().then((loaded) => {
+      if (active) setUiSettings(loaded);
+    });
+    void loadHudSettings().then((loaded) => {
+      if (active) setHudSettings(loaded);
+    });
+    const onChanged = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      area: string,
+    ) => {
+      if (!active || area !== "local") return;
+      if (HUD_SETTINGS_KEY in changes) {
+        setHudSettings(
+          sanitizeHudSettings(changes[HUD_SETTINGS_KEY]?.newValue),
+        );
+      }
+    };
+    const stEv =
+      typeof chrome !== "undefined" ? chrome.storage?.onChanged : undefined;
+    stEv?.addListener(onChanged);
+    return () => {
+      active = false;
+      stEv?.removeListener(onChanged);
+    };
+  }, []);
+
+  const handleUpdateHudSettings = useCallback(
+    (patch: Partial<HudTradeSettings>) => {
+      setHudSettings((prev) => {
+        const next: HudTradeSettings = { ...prev, ...patch };
+        void saveHudSettings(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleUpdateUiSettings = useCallback(
+    (patch: Partial<VeltiUiSettings>) => {
+      setUiSettings((prev) => {
+        const next: VeltiUiSettings = { ...prev, ...patch };
+        void saveVeltiUiSettings(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const clearPending = useCallback(() => {
+    buildSeqRef.current += 1;
+    setPendingBuild(null);
+    setLastTxUrl(null);
+  }, []);
+
+  const goBackToDashboard = useCallback(() => {
+    clearPending();
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    setRevealedSecret(null);
+    setExportKind(null);
+    setExportPassword("");
+    setAppRoute("dashboard");
+  }, [clearPending]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (exportKind !== null) {
+        setRevealedSecret(null);
+        setExportKind(null);
+        setExportPassword("");
+        return;
+      }
+      if (appRoute !== "dashboard") {
+        goBackToDashboard();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [appRoute, exportKind, goBackToDashboard]);
+
+  const resolveCurrentTerminalTab = useCallback(async () => {
     try {
       if (typeof chrome !== "undefined" && chrome.tabs?.query) {
         const [tab] = await chrome.tabs.query({
           active: true,
           currentWindow: true,
         });
+        const target =
+          tab ??
+          (
+            await chrome.tabs.query({
+              active: true,
+              lastFocusedWindow: true,
+            })
+          )[0];
         const adapter =
-          tab?.id !== undefined && tab.url
-            ? new URL(tab.url).protocol === "https:"
-              ? resolveAdapter(tab.url)
+          target?.id !== undefined && target.url
+            ? new URL(target.url).protocol === "https:"
+              ? resolveAdapter(target.url)
               : null
             : null;
-        setActiveTab(
-          adapter && tab?.id !== undefined
+        const resolved =
+          adapter && target?.id !== undefined
             ? {
-                id: tab.id,
+                id: target.id,
                 platform: adapter.id,
                 label: PLATFORM_LABELS[adapter.id],
               }
-            : null,
-        );
+            : null;
+        setActiveTab(resolved);
+        return resolved;
       }
     } catch {
       setActiveTab(null);
     }
+    return null;
+  }, []);
+
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.tabs) return;
+    const onTabChange = () => {
+      void resolveCurrentTerminalTab();
+    };
+    chrome.tabs.onActivated?.addListener(onTabChange);
+    chrome.tabs.onUpdated?.addListener(onTabChange);
+    chrome.windows?.onFocusChanged?.addListener(onTabChange);
+    return () => {
+      chrome.tabs.onActivated?.removeListener(onTabChange);
+      chrome.tabs.onUpdated?.removeListener(onTabChange);
+      chrome.windows?.onFocusChanged?.removeListener(onTabChange);
+    };
+  }, [resolveCurrentTerminalTab]);
+
+  const refreshAll = useCallback(async () => {
+    await resolveCurrentTerminalTab();
 
     try {
       const nextStatus = await sendPopupMessage<WalletStatusData>({
@@ -191,12 +346,8 @@ export function Popup(): React.ReactElement {
       );
     }
 
-    try {
-      setHealth(await sendPopupMessage<HealthResponse>({ type: "API_HEALTH" }));
-    } catch {
-      setHealth(null);
-    }
-  }, []);
+    void sendPopupMessage({ type: "API_HEALTH" }).catch(() => undefined);
+  }, [resolveCurrentTerminalTab]);
 
   useEffect(() => {
     void refreshAll();
@@ -251,19 +402,13 @@ export function Popup(): React.ReactElement {
 
   const copyValue = (
     value: string,
-    target: "address" | "deposit" | "ref" | "secret" | "mnemonic",
+    target: "address" | "deposit" | "secret" | "mnemonic",
   ) => {
     void navigator.clipboard?.writeText(value).then(() => {
       setCopiedTarget(target);
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopiedTarget(null), 1500);
     });
-  };
-
-  const clearPending = () => {
-    buildSeqRef.current += 1;
-    setPendingBuild(null);
-    setLastTxUrl(null);
   };
 
   const runAction = async (fn: () => Promise<void>, fallbackErr: string) => {
@@ -285,36 +430,56 @@ export function Popup(): React.ReactElement {
     if (!check.valid) return setErrorMsg(check.error ?? "Weak password.");
     if (password !== confirmPassword)
       return setErrorMsg("Passwords do not match.");
-    const ref = referralInput.trim().toUpperCase();
-    if (ref.length > 0 && !/^[A-Za-z0-9_-]{1,64}$/.test(ref))
-      return setErrorMsg("Invalid referral code.");
+
     void runAction(async () => {
       const created = await sendPopupMessage<{
         publicKey: string | null;
         mnemonic?: string;
       }>({ type: "CREATE_WALLET", password });
       if (created.mnemonic) setCreatedMnemonic(created.mnemonic);
-      const prefs = await sendPopupMessage<WalletPreferences>({
-        type: "GET_PREFERENCES",
-      });
-      await sendPopupMessage({
-        type: "SAVE_PREFERENCES",
-        preferences: { ...prefs, referralCode: ref || undefined },
-      });
       if (created.publicKey) {
         await sendPopupMessage({
           type: "API_REGISTER",
-          body: {
-            wallet: created.publicKey,
-            referralCodeUsed: ref || undefined,
-          },
+          body: { wallet: created.publicKey },
         }).catch(() => undefined);
       }
       setPassword("");
       setConfirmPassword("");
-      setNoticeMsg("Isolated SOL vault encrypted locally.");
+      setAppRoute("dashboard");
       await refreshAll();
     }, "Vault creation failed");
+  };
+
+  const handleImportWithPassword = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!pendingImportSecret) {
+      setOnboardingRoute("import-wallet");
+      return;
+    }
+    const check = evaluateVaultPassword(password);
+    if (!check.valid) return setErrorMsg(check.error ?? "Weak password.");
+    if (password !== confirmPassword)
+      return setErrorMsg("Passwords do not match.");
+
+    const secretInput = pendingImportSecret;
+    void runAction(async () => {
+      const imported = await sendPopupMessage<{ publicKey: string | null }>({
+        type: "IMPORT_WALLET",
+        input: secretInput,
+        password,
+      });
+      if (imported.publicKey) {
+        await sendPopupMessage({
+          type: "API_REGISTER",
+          body: { wallet: imported.publicKey },
+        }).catch(() => undefined);
+      }
+      setPassword("");
+      setConfirmPassword("");
+      setPendingImportSecret(null);
+      setAppRoute("dashboard");
+      await refreshAll();
+    }, "Unable to import wallet. Check your recovery phrase or private key.");
   };
 
   const handleUnlockVault = (event: React.FormEvent) => {
@@ -325,18 +490,19 @@ export function Popup(): React.ReactElement {
         password: unlockPassword,
       });
       setUnlockPassword("");
+      setAppRoute("dashboard");
       await refreshAll();
     }, "Unable to unlock vault.");
   };
 
   const handleLock = () => {
     setErrorMsg(null);
+    setNoticeMsg(null);
     setRevealedSecret(null);
     setCreatedMnemonic(null);
     setExportKind(null);
     setExportPassword("");
-    setSettingsOpen(false);
-    setTransferMode(null);
+    setAppRoute("dashboard");
     clearPending();
     void sendPopupMessage({ type: "LOCK_WALLET" })
       .then(refreshAll)
@@ -352,45 +518,66 @@ export function Popup(): React.ReactElement {
     void runAction(async () => {
       await sendPopupMessage({ type: "DELETE_WALLET" });
       setUnlockPassword("");
+      setPassword("");
+      setConfirmPassword("");
+      setPendingImportSecret(null);
       setRevealedSecret(null);
       setCreatedMnemonic(null);
-      setSettingsOpen(false);
-      setTransferMode(null);
       setStats(null);
       setBalances(null);
+      setAppRoute("dashboard");
+      setOnboardingRoute("onboarding");
       await refreshAll();
-      setNoticeMsg("Vault reset. Create a new isolated SOL vault to continue.");
     }, "Unable to reset vault");
   };
 
   const handleToggleHud = () => {
-    if (!activeTab) return;
     setErrorMsg(null);
+    setNoticeMsg(null);
     setHudBusy(true);
-    const open = Boolean(
-      status.hudActive && status.activeHudTabId === activeTab.id,
-    );
-    void sendPopupMessage<{
-      hudActive: boolean;
-      activeHudTabId: number | null;
-    }>({
-      type: "SET_HUD_ACTIVE",
-      active: !open,
-      tabId: activeTab.id,
-    })
-      .then((res) =>
+    void (async () => {
+      try {
+        const tab = (await resolveCurrentTerminalTab()) ?? activeTab;
+        if (!tab) {
+          setNoticeMsg(
+            uiSettings.language === "RU"
+              ? "Откройте терминал (Axiom, GMGN, Photon, BullX, Pump.fun) для запуска HUD."
+              : "Open a supported terminal (Axiom, GMGN, Photon, BullX, Pump.fun) to launch HUD.",
+          );
+          return;
+        }
+        const open = Boolean(
+          status.hudActive && status.activeHudTabId === tab.id,
+        );
+        if (!open) {
+          const lay = await loadHudLayout();
+          await saveHudLayout({
+            ...lay,
+            minimized: false,
+            resetNonce: Date.now(),
+          });
+        }
+        const res = await sendPopupMessage<{
+          hudActive: boolean;
+          activeHudTabId: number | null;
+        }>({
+          type: "SET_HUD_ACTIVE",
+          active: !open,
+          tabId: tab.id,
+        });
         setStatus((prev) => ({
           ...prev,
           hudActive: res?.hudActive ?? !open,
-          activeHudTabId: res?.activeHudTabId ?? (!open ? activeTab.id : null),
-        })),
-      )
-      .catch((err) =>
+          activeHudTabId: res?.activeHudTabId ?? (!open ? tab.id : null),
+        }));
+      } catch (err) {
         setErrorMsg(
           err instanceof Error ? err.message : "Unable to update HUD",
-        ),
-      )
-      .finally(() => setHudBusy(false));
+        );
+      } finally {
+        setHudBusy(false);
+      }
+    })();
   };
 
   const handleBuildTransfer = () => {
@@ -435,7 +622,7 @@ export function Popup(): React.ReactElement {
       setSendAmount("");
       setLastTxUrl(safeUrl(res.explorerUrl));
       setNoticeMsg(
-        `Solana transfer ${shorten(res.txSignature, 6, 6)} ${res.confirmed ? "confirmed" : "submitted"} (${res.mode.toUpperCase()}).`,
+        `Transfer ${shorten(res.txSignature, 5, 5)} ${res.confirmed ? "confirmed" : "submitted"}.`,
       );
       await refreshAll();
     }, "Solana transfer failed");
@@ -475,7 +662,7 @@ export function Popup(): React.ReactElement {
       });
       if (activeAlert?.mint === mint) setActiveAlert(null);
       setNoticeMsg(
-        `Emergency Exit 100% signed (${signed.mode.toUpperCase()}) · ${shorten(signed.signature, 6, 4)}`,
+        `Emergency Exit 100% signed (${shorten(signed.signature, 5, 4)})`,
       );
       await refreshAll();
     }, "Emergency exit failed");
@@ -490,7 +677,7 @@ export function Popup(): React.ReactElement {
       if (patch.autoLockMinutes !== undefined) {
         setStatus((p) => ({ ...p, autoLockMinutes: patch.autoLockMinutes }));
       }
-      setNoticeMsg("Vault preferences saved.");
+      setNoticeMsg("Settings saved.");
     }, "Unable to save preferences");
   };
 
@@ -508,443 +695,332 @@ export function Popup(): React.ReactElement {
     }, "Incorrect password for secret export.");
   };
 
+  const handleResetHudPosition = () => {
+    try {
+      localStorage.removeItem("ag_p");
+      localStorage.removeItem("ag_c");
+    } catch {
+      /* ignore */
+    }
+    void saveHudLayout({
+      ...DEFAULT_HUD_LAYOUT,
+      resetNonce: Date.now(),
+    });
+    setNoticeMsg("HUD dock position reset.");
+  };
+
   const isUnlocked =
     status.exists && status.unlocked && Boolean(status.publicKey);
-  const guardStatus = activeAlert
-    ? "DUMP"
-    : status.activeGuardCount > 0
-      ? "ARMED"
-      : "OFF";
-  const nativeSol = balances?.balances.find((b) => b.isNative);
-  const solBalance = nativeSol
-    ? Number(nativeSol.uiBalance).toFixed(4)
-    : "0.0000";
-  const currentTier = stats?.currentTier ?? FEE_TIER_CONFIGS[0]!;
-  const nextTier = stats?.nextTier ?? null;
-  const volUsd = stats?.cumulativeVolumeUsd ?? 0;
-  const tierProgress = nextTier
-    ? Math.min(
-        100,
-        Math.max(
-          4,
-          ((volUsd - currentTier.minVolumeUsd) /
-            Math.max(1, nextTier.minVolumeUsd - currentTier.minVolumeUsd)) *
-            100,
-        ),
-      )
-    : 100;
   const hudOpen = Boolean(
     activeTab && status.hudActive && status.activeHudTabId === activeTab.id,
   );
-  const positions = [
-    ...Object.values(ticksByMint).map((t) => ({
-      mint: t.mint,
-      label: shorten(t.mint, 5, 4),
-      detail: `PnL ${t.pnlPct >= 0 ? "+" : ""}${t.pnlPct.toFixed(1)}% · Dev ${t.devHoldingPct.toFixed(1)}%`,
-      up: t.pnlPct >= 0,
-    })),
-    ...(balances?.balances ?? [])
-      .filter((b) => !b.isNative && b.address && Number(b.uiBalance) > 0)
-      .filter((b) => !(b.address! in ticksByMint))
-      .map((b) => ({
-        mint: b.address!,
-        label: b.symbol,
-        detail: `${b.uiBalance} ($${b.valueUsd.toFixed(2)})`,
-        up: true,
-      })),
-  ];
+
+  if (!status.exists) {
+    if (onboardingRoute === "create-password") {
+      return (
+        <CreatePasswordScreen
+          stepLabel="Step 1 of 2"
+          progressPct={50}
+          password={password}
+          confirmPassword={confirmPassword}
+          busy={busy}
+          errorMsg={errorMsg}
+          ctaLabel="Continue"
+          onBack={() => {
+            setErrorMsg(null);
+            setOnboardingRoute("onboarding");
+          }}
+          onChangePassword={(v) => {
+            setErrorMsg(null);
+            setPassword(v);
+          }}
+          onChangeConfirmPassword={(v) => {
+            setErrorMsg(null);
+            setConfirmPassword(v);
+          }}
+          onSubmit={handleCreateVault}
+        />
+      );
+    }
+
+    if (onboardingRoute === "import-wallet") {
+      return (
+        <ImportWalletScreen
+          busy={busy}
+          errorMsg={errorMsg}
+          onBack={() => {
+            setErrorMsg(null);
+            setOnboardingRoute("onboarding");
+          }}
+          onContinue={(secretInput) => {
+            setErrorMsg(null);
+            setPendingImportSecret(secretInput);
+            setOnboardingRoute("import-password");
+          }}
+        />
+      );
+    }
+
+    if (onboardingRoute === "import-password") {
+      return (
+        <CreatePasswordScreen
+          stepLabel="Step 2 of 2"
+          progressPct={100}
+          password={password}
+          confirmPassword={confirmPassword}
+          busy={busy}
+          errorMsg={errorMsg}
+          ctaLabel="Open Velti Vault"
+          onBack={() => {
+            setErrorMsg(null);
+            setOnboardingRoute("import-wallet");
+          }}
+          onChangePassword={(v) => {
+            setErrorMsg(null);
+            setPassword(v);
+          }}
+          onChangeConfirmPassword={(v) => {
+            setErrorMsg(null);
+            setConfirmPassword(v);
+          }}
+          onSubmit={handleImportWithPassword}
+        />
+      );
+    }
+
+    return (
+      <OnboardingScreen
+        onCreateWallet={() => {
+          setErrorMsg(null);
+          setOnboardingRoute("create-password");
+        }}
+        onImportWallet={() => {
+          setErrorMsg(null);
+          onImportWallet?.();
+          setOnboardingRoute("import-wallet");
+        }}
+      />
+    );
+  }
+
+  if (!isUnlocked) {
+    return (
+      <UnlockVaultScreen
+        unlockPassword={unlockPassword}
+        busy={busy}
+        errorMsg={errorMsg}
+        onChangeUnlockPassword={(v) => {
+          setErrorMsg(null);
+          setUnlockPassword(v);
+        }}
+        onUnlockVault={handleUnlockVault}
+        onResetVault={handleResetVault}
+      />
+    );
+  }
+
+  if (createdMnemonic) {
+    return (
+      <RecoveryPhraseScreen
+        mnemonic={createdMnemonic}
+        copied={copiedTarget === "mnemonic"}
+        onCopy={() => copyValue(createdMnemonic, "mnemonic")}
+        onConfirmSaved={() => setCreatedMnemonic(null)}
+      />
+    );
+  }
+
+  const renderScreen = () => {
+    if (appRoute === "fee-tier") {
+      return (
+        <FeeTierScreen
+          stats={stats}
+          language={uiSettings.language}
+          onBack={goBackToDashboard}
+        />
+      );
+    }
+
+    if (appRoute === "asset-detail" && selectedAssetDetail) {
+      return (
+        <AssetDetailScreen
+          asset={selectedAssetDetail}
+          language={uiSettings.language}
+          onBack={goBackToDashboard}
+          onSend={(assetId) => {
+            setSendAsset(assetId);
+            setAppRoute("withdraw");
+          }}
+          onReceive={() => setAppRoute("deposit")}
+        />
+      );
+    }
+
+    if (appRoute === "deposit") {
+      return (
+        <DepositScreen
+          walletAddress={status.publicKey!}
+          copied={copiedTarget === "deposit"}
+          soundEffects={uiSettings.soundEffects}
+          language={uiSettings.language}
+          onBack={goBackToDashboard}
+          onCopy={() => copyValue(status.publicKey!, "deposit")}
+        />
+      );
+    }
+
+    if (appRoute === "withdraw") {
+      return (
+        <WithdrawScreen
+          balances={balances?.balances ?? []}
+          selectedAsset={sendAsset}
+          recipient={sendRecipient}
+          amount={sendAmount}
+          pendingBuild={pendingBuild}
+          lastTxUrl={lastTxUrl}
+          busy={busy}
+          soundEffects={uiSettings.soundEffects}
+          language={uiSettings.language}
+          errorMsg={errorMsg}
+          noticeMsg={noticeMsg}
+          onBack={goBackToDashboard}
+          onChangeAsset={setSendAsset}
+          onChangeRecipient={(v) => {
+            setErrorMsg(null);
+            setSendRecipient(v);
+          }}
+          onChangeAmount={(v) => {
+            setErrorMsg(null);
+            setSendAmount(v);
+          }}
+          onBuildTransfer={handleBuildTransfer}
+          onConfirmTransfer={handleConfirmTransfer}
+          onCancelPending={clearPending}
+        />
+      );
+    }
+
+    if (appRoute === "settings") {
+      return (
+        <SettingsScreen
+          status={status}
+          preferences={preferences}
+          uiSettings={uiSettings}
+          hudSettings={hudSettings}
+          busy={busy}
+          exportKind={exportKind}
+          exportPassword={exportPassword}
+          revealedSecret={revealedSecret}
+          copiedSecret={copiedTarget === "secret"}
+          errorMsg={errorMsg}
+          noticeMsg={noticeMsg}
+          activeTab={activeTab}
+          hudOpen={hudOpen}
+          hudBusy={hudBusy}
+          onBack={goBackToDashboard}
+          onSavePrefs={handleSavePrefs}
+          onUpdateUiSettings={handleUpdateUiSettings}
+          onUpdateHudSettings={(patch) => {
+            handleUpdateHudSettings(patch);
+            if (patch.slippagePct !== undefined) {
+              handleSavePrefs({
+                slippageBps: slippagePctToBps(patch.slippagePct),
+              });
+            }
+          }}
+          onResetHudPosition={handleResetHudPosition}
+          onToggleHud={handleToggleHud}
+          onChangeExportKind={setExportKind}
+          onChangeExportPassword={setExportPassword}
+          onExportSecret={handleExportSecret}
+          onCopySecret={(val) => copyValue(val, "secret")}
+          onHideSecret={() => {
+            setRevealedSecret(null);
+            setExportPassword("");
+          }}
+        />
+      );
+    }
+
+    return (
+      <DashboardScreen
+        publicKey={status.publicKey!}
+        balances={balances}
+        stats={stats}
+        copiedAddress={copiedTarget === "address"}
+        currencyMode={currencyMode}
+        odometerTempo={uiSettings.odometerTempo}
+        soundEffects={uiSettings.soundEffects}
+        language={uiSettings.language}
+        errorMsg={errorMsg}
+        noticeMsg={noticeMsg}
+        activeTabLabel={activeTab?.label ?? null}
+        hudOpen={hudOpen}
+        hudBusy={hudBusy}
+        onToggleHud={handleToggleHud}
+        onToggleCurrency={() =>
+          setCurrencyMode((c) => (c === "USD" ? "SOL" : "USD"))
+        }
+        onCopyAddress={() => copyValue(status.publicKey!, "address")}
+        onLock={handleLock}
+        onOpenSettings={() => {
+          setErrorMsg(null);
+          setNoticeMsg(null);
+          setAppRoute("settings");
+        }}
+        onOpenDeposit={() => {
+          setErrorMsg(null);
+          setNoticeMsg(null);
+          setAppRoute("deposit");
+        }}
+        onOpenWithdraw={(assetId) => {
+          setErrorMsg(null);
+          setNoticeMsg(null);
+          if (assetId) setSendAsset(assetId);
+          setAppRoute("withdraw");
+        }}
+        onOpenFeeTier={() => {
+          setErrorMsg(null);
+          setNoticeMsg(null);
+          setAppRoute("fee-tier");
+        }}
+        onSelectAsset={(asset) => {
+          setSelectedAssetDetail(asset);
+          setErrorMsg(null);
+          setNoticeMsg(null);
+          setAppRoute("asset-detail");
+        }}
+      />
+    );
+  };
 
   return (
     <div
-      className={`ag-popup-shell ${theme === "dark" ? "theme-dark" : "theme-light"} ${activeAlert ? "ag-popup-shell-alert" : ""} text-[12px]`}
+      className={activeAlert ? "v-frame v-frame-alert" : "v-frame"}
+      style={{ position: "relative" }}
     >
-      <VaultHeader
-        unlocked={isUnlocked}
-        publicKey={status.publicKey}
-        guardStatus={guardStatus}
-        activeGuardCount={status.activeGuardCount}
-        theme={theme}
-        copiedAddress={copiedTarget === "address"}
-        busy={busy}
-        onCopyAddress={() =>
-          status.publicKey && copyValue(status.publicKey, "address")
-        }
-        onToggleTheme={() => {
-          const next = theme === "light" ? "dark" : "light";
-          try {
-            localStorage.setItem(THEME_KEY, next);
-          } catch {
-            /* ignore */
-          }
-          setTheme(next);
-        }}
-        onLock={handleLock}
-      />
-
-      {isUnlocked && activeAlert && (
-        <GuardAlertBanner
-          alert={activeAlert}
-          busy={busy}
-          onEmergencyExit={() =>
-            handleEmergencyExit(activeAlert.mint, activeAlert.platform)
-          }
-          onOpenGuard={() => setSettingsOpen(false)}
-          onDismiss={() => setActiveAlert(null)}
-        />
-      )}
-
-      <main className="ag-scroll space-y-2.5">
-        {isUnlocked &&
-          !updateDismissed &&
-          health &&
-          isRemoteVersionNewer(localVersion, health.version) && (
-            <div className="ag-subpanel flex items-center justify-between px-3 py-1.5 text-[10px]">
-              <span className="font-semibold" style={{ color: "var(--ac-tx)" }}>
-                Update available: v{health.version}
-              </span>
-              <button
-                type="button"
-                onClick={() => setUpdateDismissed(true)}
-                className="font-bold underline"
-                style={{ color: "var(--tx2)" }}
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-        {errorMsg && (
-          <div
-            className="rounded-2xl border px-3 py-2 text-[11px] font-semibold"
-            style={{
-              backgroundColor: "var(--exit-bg)",
-              borderColor: "var(--exit-bevel)",
-              color: "var(--high)",
-            }}
-          >
-            {errorMsg}
-          </div>
-        )}
-        {noticeMsg && (
-          <div
-            className="rounded-2xl border px-3 py-2 text-[11px] font-semibold"
-            style={{
-              backgroundColor: "var(--ac-soft)",
-              borderColor: "var(--line)",
-              color: "var(--ac-tx)",
-            }}
-          >
-            {noticeMsg}
-          </div>
-        )}
-
-        {!isUnlocked ? (
-          <VaultGate
-            status={status}
-            password={password}
-            confirmPassword={confirmPassword}
-            referralInput={referralInput}
-            unlockPassword={unlockPassword}
+      {activeAlert ? (
+        <div
+          style={{
+            position: "absolute",
+            top: 52,
+            left: 16,
+            right: 16,
+            zIndex: 30,
+          }}
+        >
+          <GuardAlertBanner
+            alert={activeAlert}
             busy={busy}
-            onChangePassword={setPassword}
-            onChangeConfirmPassword={setConfirmPassword}
-            onChangeReferralInput={setReferralInput}
-            onChangeUnlockPassword={setUnlockPassword}
-            onCreateVault={handleCreateVault}
-            onUnlockVault={handleUnlockVault}
-            onResetVault={handleResetVault}
+            onOpenGuard={() => setAppRoute("dashboard")}
+            onEmergencyExit={() =>
+              handleEmergencyExit(activeAlert.mint, activeAlert.platform)
+            }
+            onDismiss={() => setActiveAlert(null)}
           />
-        ) : createdMnemonic ? (
-          <SeedBackupCard
-            mnemonic={createdMnemonic}
-            copied={copiedTarget === "mnemonic"}
-            onCopy={() => copyValue(createdMnemonic, "mnemonic")}
-            onConfirmSaved={() => setCreatedMnemonic(null)}
-          />
-        ) : (
-          <>
-            <div className="ag-subpanel flex items-center justify-between gap-2 px-3 py-2">
-              <div className="min-w-0">
-                <div className="truncate text-[11px] font-extrabold">
-                  {activeTab
-                    ? `${activeTab.label} · ${hudOpen ? "HUD Active" : "HUD Closed"}`
-                    : "Tactical HUD"}
-                </div>
-                <div className="text-[9px]" style={{ color: "var(--tx2)" }}>
-                  {activeTab
-                    ? "On-chart Tactical Rail & Bundle X-Ray"
-                    : "Open Axiom, GMGN, Fomo, Terminal, or Photon"}
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={!activeTab || hudBusy}
-                onClick={handleToggleHud}
-                className={`shrink-0 px-3 py-1 text-[10px] font-extrabold disabled:opacity-45 ${
-                  hudOpen ? "ag-btn" : "ag-btn-primary"
-                }`}
-              >
-                {hudOpen ? "Hide HUD" : "Open HUD"}
-              </button>
-            </div>
-
-            <div className="ag-card space-y-3 p-3.5">
-              <div className="flex items-start justify-between">
-                <div>
-                  <div
-                    className="text-[10px] font-bold uppercase tracking-wider"
-                    style={{ color: "var(--tx3)" }}
-                  >
-                    SOL Vault Balance
-                  </div>
-                  <div className="ag-mono mt-0.5 text-[28px] font-extrabold leading-none">
-                    {solBalance} SOL
-                  </div>
-                  <div
-                    className="ag-mono mt-1 text-[11px] font-semibold"
-                    style={{ color: "var(--tx2)" }}
-                  >
-                    ${(balances?.totalUsd ?? 0).toFixed(2)} USD
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void refreshAll()}
-                  className="ag-btn px-2.5 py-1 text-[10px] font-bold"
-                >
-                  Refresh
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    clearPending();
-                    setTransferMode((m) =>
-                      m === "deposit" ? null : "deposit",
-                    );
-                  }}
-                  className="ag-btn-primary py-2 text-[11px] font-extrabold"
-                >
-                  Deposit
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    clearPending();
-                    setTransferMode((m) =>
-                      m === "withdraw" ? null : "withdraw",
-                    );
-                  }}
-                  className="ag-btn py-2 text-[11px] font-extrabold"
-                >
-                  Withdraw
-                </button>
-              </div>
-            </div>
-
-            {transferMode && status.publicKey && (
-              <TransferPanel
-                mode={transferMode}
-                walletAddress={status.publicKey}
-                balances={balances?.balances ?? []}
-                selectedAsset={sendAsset}
-                recipient={sendRecipient}
-                amount={sendAmount}
-                pendingBuild={pendingBuild}
-                lastTxUrl={lastTxUrl}
-                copiedDeposit={copiedTarget === "deposit"}
-                busy={busy}
-                onCopyDeposit={() =>
-                  status.publicKey && copyValue(status.publicKey, "deposit")
-                }
-                onChangeAsset={setSendAsset}
-                onChangeRecipient={setSendRecipient}
-                onChangeAmount={setSendAmount}
-                onBuildTransfer={handleBuildTransfer}
-                onConfirmTransfer={handleConfirmTransfer}
-                onCancelPending={clearPending}
-                onClose={() => {
-                  clearPending();
-                  setTransferMode(null);
-                }}
-              />
-            )}
-
-            <div className="ag-card space-y-2 p-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div
-                    className="text-[10px] font-bold uppercase"
-                    style={{ color: "var(--low)" }}
-                  >
-                    Lifetime Savings
-                  </div>
-                  <div
-                    className="ag-mono text-[20px] font-extrabold leading-tight"
-                    style={{ color: "var(--low)" }}
-                  >
-                    ${(stats?.totalSavedUsd ?? 0).toFixed(2)}
-                  </div>
-                </div>
-                <div className="text-right">
-                  <span
-                    className="ag-mono rounded-full px-2 py-0.5 text-[10px] font-extrabold"
-                    style={{
-                      backgroundColor: "var(--ac-soft)",
-                      color: "var(--ac-tx)",
-                    }}
-                  >
-                    {currentTier.code} · {currentTier.bps} bps
-                  </span>
-                  <div
-                    className="mt-1 text-[9px]"
-                    style={{ color: "var(--tx2)" }}
-                  >
-                    {nextTier
-                      ? `${nextTier.code}: $${nextTier.minVolumeUsd.toLocaleString()}`
-                      : "Whale Max Tier"}
-                  </div>
-                </div>
-              </div>
-              <div
-                className="h-1.5 w-full overflow-hidden rounded-full"
-                style={{ backgroundColor: "var(--s3)" }}
-              >
-                <div
-                  className="h-full rounded-full"
-                  style={{
-                    width: `${tierProgress}%`,
-                    backgroundColor: "var(--ac)",
-                  }}
-                />
-              </div>
-              <div className="ag-subpanel flex items-center justify-between gap-2 px-2.5 py-1.5 text-[10px]">
-                <div className="min-w-0">
-                  <span
-                    className="ag-mono font-extrabold"
-                    style={{ color: "var(--ac-tx)" }}
-                  >
-                    {stats?.referralCode ?? "—"}
-                  </span>{" "}
-                  <span style={{ color: "var(--tx2)" }}>
-                    · {REFERRAL_PROGRAM_CONFIG.earlySharePct}%/
-                    {REFERRAL_PROGRAM_CONFIG.earlyWindowDays}d →{" "}
-                    {REFERRAL_PROGRAM_CONFIG.lifetimeSharePct}%
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  disabled={!stats?.referralCode}
-                  onClick={() =>
-                    stats?.referralCode &&
-                    copyValue(
-                      `https://velti.fun/?ref=${stats.referralCode}`,
-                      "ref",
-                    )
-                  }
-                  className="ag-btn shrink-0 px-2 py-0.5 text-[10px] font-bold disabled:opacity-45"
-                >
-                  {copiedTarget === "ref" ? "Copied" : "Copy Ref"}
-                </button>
-              </div>
-            </div>
-
-            <div className="ag-card space-y-2 p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-extrabold">
-                  Guarded Positions ({status.activeGuardCount})
-                </span>
-                <span
-                  className="ag-mono text-[9px] font-bold"
-                  style={{
-                    color: status.wsConnected ? "var(--low)" : "var(--tx3)",
-                  }}
-                >
-                  {status.wsConnected ? "WS Live" : "WS Standby"}
-                </span>
-              </div>
-              {positions.length > 0 ? (
-                <div className="space-y-1.5">
-                  {positions.map((pos) => (
-                    <div
-                      key={pos.mint}
-                      className="ag-trow flex items-center justify-between gap-2 px-2.5 py-1.5"
-                    >
-                      <div className="min-w-0">
-                        <div className="ag-mono truncate text-[11px] font-bold">
-                          {pos.label}
-                        </div>
-                        <div
-                          className="ag-mono truncate text-[9px]"
-                          style={{
-                            color: pos.up ? "var(--low)" : "var(--high)",
-                          }}
-                        >
-                          {pos.detail}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleEmergencyExit(pos.mint)}
-                        className="ag-btn-danger shrink-0 px-2 py-1 text-[10px] font-extrabold disabled:opacity-50"
-                      >
-                        ⚡ Exit 100%
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div
-                  className="ag-subpanel p-2.5 text-center text-[10px]"
-                  style={{ color: "var(--tx2)" }}
-                >
-                  {status.activeGuardCount > 0
-                    ? `${status.activeGuardCount} active guard session(s) streaming.`
-                    : "No active guarded positions. Arm Anti-Rug in terminal HUD."}
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen((v) => !v)}
-              className="ag-btn flex w-full items-center justify-between px-3 py-2 text-[11px] font-extrabold"
-            >
-              <span>Settings, Backup &amp; Security</span>
-              <span>{settingsOpen ? "Hide" : "Open"}</span>
-            </button>
-
-            {settingsOpen && (
-              <VaultSettings
-                status={status}
-                preferences={preferences}
-                health={health}
-                localVersion={localVersion}
-                busy={busy}
-                exportKind={exportKind}
-                exportPassword={exportPassword}
-                revealedSecret={revealedSecret}
-                copiedSecret={copiedTarget === "secret"}
-                onSavePrefs={handleSavePrefs}
-                onChangeExportKind={(kind) => {
-                  setExportKind(kind);
-                  setErrorMsg(null);
-                }}
-                onChangeExportPassword={setExportPassword}
-                onExportSecret={handleExportSecret}
-                onCopySecret={(val) => copyValue(val, "secret")}
-                onHideSecret={() => setRevealedSecret(null)}
-                onResetVault={handleResetVault}
-              />
-            )}
-          </>
-        )}
-      </main>
+        </div>
+      ) : null}
+      {renderScreen()}
     </div>
   );
 }

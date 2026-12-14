@@ -104,10 +104,11 @@ export function createContentBootstrap(
       active = on;
       void sync();
     };
-  const onVis = () => !document.hidden && syncSw(),
+  const dc = document,
+    onVis = () => !dc.hidden && syncSw(),
     rm = cr?.onMessage;
   rm?.addListener(onMsg);
-  document.addEventListener("visibilitychange", onVis);
+  dc.addEventListener("visibilitychange", onVis);
   void sync();
   syncSw();
 
@@ -117,7 +118,7 @@ export function createContentBootstrap(
       if (dead) return;
       dead = true;
       stopNav();
-      document.removeEventListener("visibilitychange", onVis);
+      dc.removeEventListener("visibilitychange", onVis);
       rm?.removeListener(onMsg);
       rt?.destroy();
       rt = null;
@@ -125,7 +126,11 @@ export function createContentBootstrap(
   };
 }
 
-if (typeof document !== "undefined" && typeof location !== "undefined") {
-  const ad = resolveAdapter(location.href);
-  if (ad) createContentBootstrap({ adapter: ad });
+if (typeof document < "u") {
+  const ad = resolveAdapter(location.href),
+    g = globalThis as { __vh?: ContentBootstrapController };
+  if (ad) {
+    g.__vh?.destroy();
+    g.__vh = createContentBootstrap({ adapter: ad });
+  }
 }

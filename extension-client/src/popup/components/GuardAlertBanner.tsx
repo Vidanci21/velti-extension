@@ -22,7 +22,7 @@ export function GuardAlertBanner({
     tokenSymbol ?? `${alert.mint.slice(0, 4)}...${alert.mint.slice(-4)}`;
   return (
     <div
-      className="ag-alert-banner flex items-center justify-between gap-2"
+      className="v-alert-banner flex items-center justify-between gap-2"
       role="alert"
       aria-live="assertive"
     >
@@ -31,17 +31,17 @@ export function GuardAlertBanner({
         onClick={onOpenGuard}
         className="flex min-w-0 flex-1 items-center gap-2 text-left"
       >
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/15 text-[12px] font-black">
+        <span className="v-mono flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] bg-[#E53935] text-[11px] font-bold text-white">
           !
         </span>
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-[11px] font-extrabold leading-tight tracking-tight">
+          <div className="v-ui flex items-center gap-1.5 text-[11px] font-bold leading-tight text-white">
             <span>DEV DUMP</span>
-            <span className="ag-mono rounded bg-black/25 px-1 py-0.5 text-[10px]">
+            <span className="v-mono rounded-[3px] bg-[#170B0B] px-1 py-0.5 text-[10px] text-[#EF4444]">
               −{Math.abs(alert.dumpPct).toFixed(1)}%
             </span>
           </div>
-          <div className="truncate text-[10px] text-white/90">
+          <div className="v-mono truncate text-[10px] text-[#EAE5DC]">
             {label} · {alert.reason.replaceAll("_", " ")}
           </div>
         </div>
@@ -52,7 +52,7 @@ export function GuardAlertBanner({
           type="button"
           disabled={busy}
           onClick={onEmergencyExit}
-          className="rounded-lg bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-[#991b1b] shadow-sm transition hover:bg-white/90 active:scale-95 disabled:opacity-60"
+          className="v-ui rounded-[5px] bg-[#E53935] px-2 py-1 text-[10px] font-bold text-white transition-colors hover:bg-[#EF4444] disabled:opacity-60"
         >
           {busy ? "Exiting..." : "Exit 100%"}
         </button>
@@ -60,7 +60,7 @@ export function GuardAlertBanner({
           type="button"
           aria-label="Dismiss dump alert"
           onClick={onDismiss}
-          className="flex h-6 w-6 items-center justify-center rounded-md text-[11px] font-bold text-white/80 hover:bg-white/15 hover:text-white"
+          className="flex h-6 w-6 items-center justify-center rounded-[4px] text-[11px] font-bold text-[#EAE5DC] hover:bg-[#4F1C1C]"
         >
           ✕
         </button>

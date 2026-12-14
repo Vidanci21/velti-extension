@@ -143,7 +143,7 @@ async function fixture() {
       stats: await apiClient.stats(wallet),
     })),
   };
-
+  // Confirmation stats are not exposed by the router; avoid reaching the real network.
   api.confirmTx = vi.fn(async () => ({
     recorded: true,
     duplicate: false,
@@ -815,6 +815,7 @@ describe("background security boundary", () => {
       sender: typeof popup & { tab?: { id?: number; url?: string } } = popup,
     ) => isolated.handle(message, sender);
 
+    // Locked initially -> content tabs see unlocked: false, hudActive: false
     expect(
       await call(
         { type: "GET_WALLET_STATUS" },
@@ -825,6 +826,7 @@ describe("background security boundary", () => {
       data: { unlocked: false, hudActive: false },
     });
 
+    // Unlock activates HUD ONLY on active supported tab 10
     expect((await call({ type: "UNLOCK_WALLET", password })).ok).toBe(true);
     expect(broadcasts.at(-1)).toEqual({
       unlocked: true,
@@ -849,6 +851,7 @@ describe("background security boundary", () => {
       data: { unlocked: true, hudActive: false },
     });
 
+    // Switching HUD to tab 11 from popup moves single active HUD to tab 11
     expect(
       (await call({ type: "SET_HUD_ACTIVE", active: true, tabId: 11 })).ok,
     ).toBe(true);
@@ -863,6 +866,7 @@ describe("background security boundary", () => {
       ),
     ).toMatchObject({ ok: true, data: { hudActive: false } });
 
+    // Closing HUD from non-active tab 10 cannot hijack tab 11's active HUD
     expect(
       (
         await call(
@@ -878,6 +882,7 @@ describe("background security boundary", () => {
       ),
     ).toMatchObject({ ok: true, data: { hudActive: true } });
 
+    // Closing tab 11 or navigating away clears activeHudTabId
     await isolated.onTabRemoved(11);
     expect(
       await call(
@@ -886,6 +891,7 @@ describe("background security boundary", () => {
       ),
     ).toMatchObject({ ok: true, data: { unlocked: true, hudActive: false } });
 
+    // Re-open on tab 12, then navigate away clears and broadcasts
     expect(
       (await call({ type: "SET_HUD_ACTIVE", active: true, tabId: 12 })).ok,
     ).toBe(true);
@@ -895,6 +901,7 @@ describe("background security boundary", () => {
       activeHudTabId: null,
     });
 
+    // Auto-lock: passive GET_WALLET_STATUS polls do NOT extend the inactivity deadline
     expect(
       (
         await call({
@@ -915,7 +922,7 @@ describe("background security boundary", () => {
         { ...content, tab: { id: 12, url: content.url } },
       ),
     ).toMatchObject({ ok: true, data: { unlocked: true } });
-
+    // After 1 more minute (total 5m since SAVE_PREFERENCES), session auto-locks
     now += 60_000;
     expect(isolated.checkAutoLock()).toBe(true);
     expect(broadcasts.at(-1)).toEqual({
@@ -935,6 +942,7 @@ describe("background security boundary", () => {
     const f = await fixture();
     await f.unlock();
 
+    // 1. Starter-tier 0.1 SOL buy at 65 bps (650_000 lamports) passes with default preferences
     const buyBody: BuildTxRequest = {
       wallet: f.wallet,
       mint: f.mint,
@@ -967,6 +975,7 @@ describe("background security boundary", () => {
       }),
     ).toMatchObject({ ok: true });
 
+    // 2. Starter-tier sell within default 0.05 SOL (50_000_000) cap succeeds (e.g. ~1 SOL sell = 6_500_000)
     const sellTx = Buffer.from(
       new VersionedTransaction(
         new TransactionMessage({
@@ -1013,6 +1022,7 @@ describe("background security boundary", () => {
       }),
     ).toMatchObject({ ok: true });
 
+    // 3. Large sell exceeding default 0.05 SOL cap fails with clear hint, then succeeds once raised
     const largeSell: BuildTxResponse = {
       ...f.build,
       requestId: "starter-sell-large",
@@ -1057,6 +1067,7 @@ describe("background security boundary", () => {
       }),
     ).toMatchObject({ ok: true });
 
+    // 4. Malicious >65 bps tier rate is rejected on buy
     const inflatedTierBuy: BuildTxResponse = {
       ...f.build,
       requestId: "inflated-tier",

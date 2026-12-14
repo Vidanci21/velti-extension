@@ -114,7 +114,7 @@ export class TradeExecutor {
       throw new Error("Transaction already in progress for mint");
     const owner = Symbol(mint);
     this.state.inFlightTxByMint.set(mint, owner);
-
+    // Any trade invalidates pre-signed amounts, including partial/manual sells.
     this.state.armedExits.delete(mint);
     this.state.preparingExits.delete(mint);
     try {
@@ -281,6 +281,7 @@ export class TradeExecutor {
       await this.confirmations.persistConfirmations();
       return { signature, signedTxBase64, mode };
     } catch (error) {
+      // A relay receipt must never cause a second signature or broadcast on retry.
       this.confirmations.scheduleConfirmations();
       return {
         signature,

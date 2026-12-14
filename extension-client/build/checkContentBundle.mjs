@@ -2,8 +2,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const HARD_CAP_BYTES = 30_720; 
-const TARGET_BYTES = 20_480; 
+const HARD_CAP_BYTES = 30_720; // 30 KB
+const TARGET_BYTES = 20_480; // 20 KB target
 
 const FORBIDDEN_SOURCE_IMPORTS = [
   "@solana/web3.js",

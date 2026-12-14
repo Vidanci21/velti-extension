@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axiomAdapter } from "../src/adapters/axiomAdapter";
-import { pumpfunAdapter } from "../src/adapters/pumpfunAdapter";
 import {
   createHudRuntime,
   type HudRuntimeController,
 } from "../src/content/hudRuntime";
+import { HUD_STYLES } from "../src/content/hudStyles";
 import { createContentBootstrap } from "../src/content/index";
+import {
+  DEFAULT_HUD_LAYOUT,
+  HUD_LAYOUT_KEY,
+  HUD_SETTINGS_KEY,
+} from "../src/shared/hudConfig";
 import {
   type HudRuntimeBroadcast,
   type HudRuntimeRequest,
@@ -21,11 +26,24 @@ vi.mock("../src/shared/hudProtocol", async (importOriginal) => ({
 const listeners = new Set<
   (message: unknown, sender: chrome.runtime.MessageSender) => void
 >();
+const storageListeners = new Set<
+  (changes: Record<string, chrome.storage.StorageChange>, area: string) => void
+>();
+let storageData: Record<string, unknown> = {};
+
 const dispatchBroadcast = (
   message: unknown,
   senderInfo: chrome.runtime.MessageSender,
 ) => {
   for (const cb of [...listeners]) cb(message, senderInfo);
+};
+
+const emitStorageChange = (key: string, newValue: unknown) => {
+  const oldValue = storageData[key];
+  storageData[key] = newValue;
+  for (const cb of [...storageListeners]) {
+    cb({ [key]: { oldValue, newValue } }, "local");
+  }
 };
 
 let handler: (message: HudRuntimeRequest) => Promise<unknown>;
@@ -36,9 +54,7 @@ const messages = () =>
   vi.mocked(sendHudMessage).mock.calls.map(([message]) => message);
 
 async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
 }
 
 async function mountHud(
@@ -65,12 +81,14 @@ async function click(shadowRoot: ShadowRoot, label: string): Promise<void> {
 
 beforeEach(() => {
   localStorage.clear();
+  storageData = {};
   vi.useFakeTimers();
   Object.defineProperty(document, "hidden", {
     configurable: true,
     value: false,
   });
   listeners.clear();
+  storageListeners.clear();
   vi.stubGlobal("chrome", {
     runtime: {
       id: sender.id,
@@ -81,6 +99,30 @@ beforeEach(() => {
         removeListener: (
           cb: (message: unknown, sender: chrome.runtime.MessageSender) => void,
         ) => listeners.delete(cb),
+      },
+    },
+    storage: {
+      local: {
+        get: vi.fn(async (key: string) =>
+          key in storageData ? { [key]: storageData[key] } : {},
+        ),
+        set: vi.fn(async (items: Record<string, unknown>) => {
+          Object.assign(storageData, items);
+        }),
+      },
+      onChanged: {
+        addListener: (
+          cb: (
+            changes: Record<string, chrome.storage.StorageChange>,
+            area: string,
+          ) => void,
+        ) => storageListeners.add(cb),
+        removeListener: (
+          cb: (
+            changes: Record<string, chrome.storage.StorageChange>,
+            area: string,
+          ) => void,
+        ) => storageListeners.delete(cb),
       },
     },
   });
@@ -121,8 +163,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Vanilla TS Closed Shadow DOM HUD security & Tactical Rail", () => {
-  it("mounts closed Shadow DOM, runs Free Bundle X-Ray unauthenticated, and never subscribes on visit", async () => {
+describe("Velti Floating HUD — Closed Shadow DOM, Settings, Presets & Security", () => {
+  it("mounts closed Shadow DOM, runs debounced analysis unauthenticated, and never subscribes on visit", async () => {
     const oldHandler = handler;
     handler = (m) =>
       m.type === "GET_WALLET_STATUS"
@@ -135,59 +177,24 @@ describe("Vanilla TS Closed Shadow DOM HUD security & Tactical Rail", () => {
         : oldHandler(m);
 
     const hud = await mountHud(fixtures.mintA, axiomAdapter, 600);
-    const host = document.getElementById("axiom-guard-shadow-host");
+    const host = document.getElementById("velti-shadow-host");
     expect(host).not.toBeNull();
-
+    // Closed Shadow DOM: host.shadowRoot MUST be null externally
     expect(host?.shadowRoot).toBeNull();
 
+    // Debounce: no API_ANALYSIS before 600ms
     expect(messages().filter((m) => m.type === "API_ANALYSIS")).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(600);
     await flushMicrotasks();
     expect(messages().filter((m) => m.type === "API_ANALYSIS")).toHaveLength(1);
-    expect(hud.getShadowRoot().textContent).toContain("LOW RISK");
+    expect(hud.getShadowRoot().textContent).toContain("VELTI HUD");
+    expect(hud.getShadowRoot().textContent).toContain("TOKEN");
     expect(messages().filter((m) => m.type === "SUBSCRIBE_GUARD")).toHaveLength(
       0,
     );
   });
 
-  it("toggles Anti-Rug opt-in once, stays silent across 8s poll, and unsubscribes cleanly", async () => {
-    const hud = await mountHud();
-    const sr = hud.getShadowRoot();
-    expect(
-      sr
-        .querySelector('[aria-label="Anti-Rug Guard"]')
-        ?.getAttribute("aria-checked"),
-    ).toBe("false");
-
-    await click(sr, "Anti-Rug Guard");
-    const subs = messages().filter((m) => m.type === "SUBSCRIBE_GUARD");
-    expect(subs).toHaveLength(1);
-    expect(subs[0]).toMatchObject({
-      subscription: {
-        mint: fixtures.mintA,
-        antiRugEnabled: true,
-        slippageBps: 123,
-      },
-    });
-    expect(
-      subs[0] &&
-        "subscription" in subs[0] &&
-        "takeProfitPct" in subs[0].subscription,
-    ).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(8000);
-    await flushMicrotasks();
-    expect(messages().filter((m) => m.type === "SUBSCRIBE_GUARD")).toHaveLength(
-      1,
-    );
-
-    await click(sr, "Anti-Rug Guard");
-    expect(
-      messages().filter((m) => m.type === "UNSUBSCRIBE_GUARD"),
-    ).toHaveLength(1);
-  });
-
-  it("requires explicit protection opt-in for each newly visited mint and rejects stale analyses", async () => {
+  it("rejects stale API_ANALYSIS responses when mint changes mid-flight", async () => {
     let resolveA: (v: unknown) => void = () => {};
     const oldHandler = handler;
     handler = (m) =>
@@ -205,22 +212,9 @@ describe("Vanilla TS Closed Shadow DOM HUD security & Tactical Rail", () => {
     resolveA(fixtures.analysis(fixtures.mintA, "STALE_MINT_A"));
     await flushMicrotasks();
     expect(hud.getShadowRoot().textContent).not.toContain("STALE_MINT_A");
-
-    await click(hud.getShadowRoot(), "Anti-Rug Guard");
-    expect(messages().filter((m) => m.type === "SUBSCRIBE_GUARD")).toHaveLength(
-      1,
-    );
-    hud.setMint(fixtures.mintA);
-    await flushMicrotasks();
-    expect(
-      hud
-        .getShadowRoot()
-        .querySelector('[aria-label="Anti-Rug Guard"]')
-        ?.getAttribute("aria-checked"),
-    ).toBe("false");
   });
 
-  it("proxies buys with saved preferences and discards SIGN_AND_SEND_TX if mint changes mid-build", async () => {
+  it("proxies buys with active HUD settings and discards SIGN_AND_SEND_TX if mint changes mid-build", async () => {
     let finishBuild: (v: unknown) => void = () => {};
     const oldHandler = handler;
     handler = (m) =>
@@ -232,6 +226,17 @@ describe("Vanilla TS Closed Shadow DOM HUD security & Tactical Rail", () => {
 
     const hud = await mountHud(fixtures.mintA);
     await click(hud.getShadowRoot(), "Buy 0.1 SOL");
+    const builds = messages().filter((m) => m.type === "API_BUILD_TX");
+    expect(builds).toHaveLength(1);
+    expect(builds[0]).toMatchObject({
+      type: "API_BUILD_TX",
+      body: {
+        amountSol: 0.1,
+        slippageBps: 250,
+        priorityFeeLamports: 150_000,
+      },
+    });
+
     hud.setMint(fixtures.mintB);
     finishBuild(fixtures.built);
     await flushMicrotasks();
@@ -240,38 +245,122 @@ describe("Vanilla TS Closed Shadow DOM HUD security & Tactical Rail", () => {
     ).toHaveLength(0);
   });
 
-  it("hides mock rug simulation in live mode, supports Alt+G collapse, and pauses polling when hidden/collapsed", async () => {
-    const oldHandler = handler;
-    handler = (m) =>
-      m.type === "API_ANALYSIS"
-        ? Promise.resolve({ ...fixtures.analysis(m.mint), mode: "live" })
-        : oldHandler(m);
-
+  it("switches to HUD Settings, persists changes to chrome.storage.local, and live-updates micro-lines", async () => {
     const hud = await mountHud();
     const sr = hud.getShadowRoot();
-    expect(sr.textContent).not.toContain("Test Rug Alert");
+    expect(sr.textContent).toContain("Slippage: 2.5%");
+    expect(sr.textContent).toContain("Priority: Turbo");
+    expect(sr.textContent).toContain("MEV Protect: On");
+    expect(sr.textContent).toContain("Auto-Retry: On");
+    expect(sr.textContent).toContain("Gas: Fast");
+
+    await click(sr, "HUD Settings");
+    expect(sr.textContent).toContain("HUD SETTINGS");
+
+    await click(sr, "5%");
+    await click(sr, "Ultra");
+    await click(sr, "Max");
+    await click(sr, "MEV Protect");
+    await click(sr, "Save Settings");
+
+    expect(sr.textContent).toContain("VELTI HUD");
+    expect(sr.textContent).toContain("Slippage: 5%");
+    expect(sr.textContent).toContain("Priority: Ultra");
+    expect(sr.textContent).toContain("MEV Protect: Off");
+    expect(sr.textContent).toContain("Gas: Max");
+    expect(storageData[HUD_SETTINGS_KEY]).toMatchObject({
+      slippagePct: 5,
+      priorityFee: "ultra",
+      gas: "max",
+      mevProtect: false,
+    });
+  });
+
+  it("edits Buy and Sell presets inline with validation and persists to chrome.storage.local", async () => {
+    const hud = await mountHud();
+    const sr = hud.getShadowRoot();
+
+    await click(sr, "Edit Buy Presets");
+    expect(sr.textContent).toContain("EDIT PRESETS");
+
+    const buy1 = sr.querySelector<HTMLInputElement>(
+      '[aria-label="Buy preset 1 SOL"]',
+    )!;
+    const sell1 = sr.querySelector<HTMLInputElement>(
+      '[aria-label="Sell preset 1 percent"]',
+    )!;
+    expect(buy1.value).toBe("0.01");
+    expect(sell1.value).toBe("10");
+
+    // Reject invalid sell > 100
+    sell1.value = "150";
+    sell1.dispatchEvent(new Event("input", { bubbles: true }));
+    await click(sr, "Save Presets");
+    expect(sr.textContent).toContain("between 1% and 100%");
+
+    // Valid edit saves and updates main HUD buttons
+    buy1.value = "0.25";
+    buy1.dispatchEvent(new Event("input", { bubbles: true }));
+    sell1.value = "15";
+    sell1.dispatchEvent(new Event("input", { bubbles: true }));
+    await click(sr, "Save Presets");
+
+    expect(sr.querySelector('[aria-label="Buy 0.25 SOL"]')).not.toBeNull();
+    expect(sr.querySelector('[aria-label="Sell 15%"]')).not.toBeNull();
+    expect(storageData[HUD_SETTINGS_KEY]).toMatchObject({
+      buyPresets: [0.25, 0.1, 1, 10],
+      sellPresets: [15, 25, 50, 100],
+    });
+  });
+
+  it("toggles Pin lock, collapses to dock chip on Close/Alt+G, pauses polling, and handles HUD Dock Reset", async () => {
+    const hud = await mountHud();
+    const sr = hud.getShadowRoot();
+
+    // Toggle Pin lock
+    const pinBtn = sr.querySelector<HTMLButtonElement>(
+      '[aria-label="Pin HUD"]',
+    )!;
+    expect(pinBtn.getAttribute("aria-pressed")).toBe("false");
+    await click(sr, "Pin HUD");
+    expect(
+      sr.querySelector('[aria-label="Pin HUD"]')?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      sr
+        .querySelector('[data-testid="hud-resize-grip"]')
+        ?.classList.contains("p"),
+    ).toBe(true);
+    expect(storageData[HUD_LAYOUT_KEY]).toMatchObject({ pinned: true });
+
+    // Close button collapses to floating dock chip and pauses polling
+    await click(sr, "Close HUD");
+    expect(sr.textContent).toContain("Open");
 
     const count = messages().length;
-    Object.defineProperty(document, "hidden", {
-      configurable: true,
-      value: true,
-    });
     await vi.advanceTimersByTimeAsync(16000);
     await flushMicrotasks();
     expect(messages()).toHaveLength(count);
 
-    Object.defineProperty(document, "hidden", {
-      configurable: true,
-      value: false,
+    // HUD Dock -> Reset from Side Panel restores default width 420, unpinned, visible
+    emitStorageChange(HUD_LAYOUT_KEY, {
+      ...DEFAULT_HUD_LAYOUT,
+      resetNonce: Date.now(),
     });
+    await flushMicrotasks();
+    const container = sr.querySelector<HTMLElement>("#velti-hud-container");
+    expect(container).not.toBeNull();
+    expect(container?.style.width).toBe("380px");
+    expect(
+      sr.querySelector('[aria-label="Pin HUD"]')?.getAttribute("aria-pressed"),
+    ).toBe("false");
+
+    // Alt+G toggles collapsed chip
     window.dispatchEvent(
       new KeyboardEvent("keydown", { key: "g", altKey: true }),
     );
     await flushMicrotasks();
     expect(sr.textContent).toContain("Open");
-    await vi.advanceTimersByTimeAsync(16000);
-    await flushMicrotasks();
-    expect(messages()).toHaveLength(count);
   });
 
   it.each(["locked", "failed", "signed"] as const)(
@@ -305,13 +394,13 @@ describe("Vanilla TS Closed Shadow DOM HUD security & Tactical Rail", () => {
       };
 
       dispatchBroadcast(event, { id: "forged" });
-      expect(sr.textContent).not.toContain("EXECUTE_AUTO_EXIT");
+      expect(sr.textContent).not.toContain("Auto-Exit");
 
       dispatchBroadcast(
         { ...event, event: { ...event.event, mint: fixtures.mintB } },
         sender,
       );
-      expect(sr.textContent).not.toContain("EXECUTE_AUTO_EXIT");
+      expect(sr.textContent).not.toContain("Auto-Exit");
 
       dispatchBroadcast(event, sender);
       expect(sr.textContent).toContain(
@@ -326,70 +415,6 @@ describe("Vanilla TS Closed Shadow DOM HUD security & Tactical Rail", () => {
       }
     },
   );
-
-  it("anchors Tactical Rail on Priority Tier chart bounds, dispatches UPDATE_GUARD_LEVELS, and falls back inline on Coverage Tier", async () => {
-    const chartEl = document.createElement("div");
-    chartEl.setAttribute("data-testid", "chart-container");
-    chartEl.getBoundingClientRect = () =>
-      ({
-        top: 80,
-        left: 100,
-        width: 600,
-        height: 400,
-        right: 700,
-        bottom: 480,
-        x: 100,
-        y: 80,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    document.body.appendChild(chartEl);
-
-    const hud = await mountHud(fixtures.mintA, axiomAdapter, 0);
-    const sr = hud.getShadowRoot();
-    await click(sr, "Anti-Rug Guard");
-
-    const tpHandle = sr.querySelector<HTMLButtonElement>(
-      '[data-rail-handle="tp"]',
-    );
-    expect(tpHandle).not.toBeNull();
-    expect(
-      sr.querySelector('[data-testid="inline-level-fallback"]'),
-    ).toBeNull();
-
-    tpHandle?.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
-    );
-    await flushMicrotasks();
-    expect(messages()).toContainEqual(
-      expect.objectContaining({
-        type: "UPDATE_GUARD_LEVELS",
-        subscription: expect.objectContaining({
-          type: "UPDATE_POSITION_LEVELS",
-          mint: fixtures.mintA,
-          takeProfitPct: 55,
-        }),
-      }),
-    );
-
-    const padre = (await import("../src/adapters")).resolveAdapter(
-      "https://trade.padre.gg/trade/solana/test",
-    )!;
-    const padreHud = await mountHud(fixtures.mintA, padre, 0);
-    const padreSr = padreHud.getShadowRoot();
-    expect(padreSr.querySelector('[data-rail-handle="tp"]')).not.toBeNull();
-    expect(padreSr.querySelector('[data-rail-handle="entry"]')).not.toBeNull();
-    expect(padreSr.querySelector('[data-rail-handle="stop"]')).not.toBeNull();
-    expect(padreSr.textContent).toContain("TP +50%");
-    expect(padreSr.textContent).toContain("STOP -15%");
-
-    chartEl.remove();
-    const covHud = await mountHud(fixtures.mintA, pumpfunAdapter, 0);
-    expect(
-      covHud
-        .getShadowRoot()
-        .querySelector('[data-testid="inline-level-fallback"]'),
-    ).not.toBeNull();
-  });
 
   it("2-stage bootstrap loads 0 KB HUD runtime on non-token pages and loads lazily on SESSION_STATE_BROADCAST", async () => {
     const oldHandler = handler;
@@ -418,30 +443,14 @@ describe("Vanilla TS Closed Shadow DOM HUD security & Tactical Rail", () => {
       { type: "SESSION_STATE_BROADCAST", unlocked: true, hudActive: true },
       sender,
     );
-    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    await flushMicrotasks();
     expect(loadRuntime).toHaveBeenCalledTimes(1);
     expect(boot.isRuntimeLoaded()).toBe(true);
 
     boot.destroy();
   });
 
-  it("dynamically moves rail lines with live chart axis pan/zoom (price & mcap) and blocks ghost PnL / 0-balance sell", async () => {
-    const chartEl = document.createElement("div");
-    chartEl.setAttribute("data-testid", "chart-container");
-    chartEl.getBoundingClientRect = () =>
-      ({
-        top: 100,
-        left: 50,
-        width: 800,
-        height: 400,
-        right: 850,
-        bottom: 500,
-        x: 50,
-        y: 100,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    document.body.appendChild(chartEl);
-
+  it("blocks 0-balance sell/buy and renders live profit, loss, and flat P&L states", async () => {
     const oldHandler = handler;
     handler = (m) =>
       m.type === "GET_TOKEN_POSITION"
@@ -450,76 +459,82 @@ describe("Vanilla TS Closed Shadow DOM HUD security & Tactical Rail", () => {
 
     const hud = await mountHud(fixtures.mintA, axiomAdapter, 0);
     const sr = hud.getShadowRoot();
-    const basePrice = fixtures.analysis(fixtures.mintA).priceUsd;
 
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        source: window,
-        data: {
-          __agAx: 1,
-          r: [100, 770, 80, 400],
-          t: [
-            [50, basePrice * 2],
-            [250, basePrice],
-            [350, basePrice * 0.5],
-          ],
-        },
-      }),
-    );
-    const entryRow = sr.querySelector<HTMLElement>(
-      '[data-rail-handle="entry"]',
-    )?.parentElement;
-    const tpRow = sr.querySelector<HTMLElement>(
-      '[data-rail-handle="tp"]',
-    )?.parentElement;
-    expect(entryRow?.style.top).toBe("250px");
-    expect(tpRow?.style.top).toBe("150px");
+    // 0-balance vault shows flat 0.00 SOL (0.0%) and blocks Sell/Buy with clear messages
+    expect(sr.textContent).toContain("0.00 SOL");
+    expect(sr.textContent).toContain("(0.0%)");
 
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        source: window,
-        data: {
-          __agAx: 1,
-          r: [100, 770, 80, 400],
-          t: [
-            [110, basePrice * 2],
-            [310, basePrice],
-            [410, basePrice * 0.5],
-          ],
-        },
-      }),
-    );
-    expect(entryRow?.style.top).toBe("310px");
-    expect(tpRow?.style.top).toBe("210px");
-
-    expect(sr.textContent).toContain("Vault 0.000 SOL");
-    expect(sr.textContent).toContain("Pos 0");
-    dispatchBroadcast(
-      {
-        type: "GUARD_EVENT_BROADCAST",
-        event: {
-          type: "PRICE_TICK",
-          wallet: fixtures.wallet,
-          mint: fixtures.mintA,
-          priceUsd: basePrice * 0.9,
-          marketCapUsd: 180000,
-          peakPriceUsd: basePrice,
-          pnlPct: -10,
-          devHoldingPct: 2,
-          timestamp: new Date().toISOString(),
-        },
-      },
-      sender,
-    );
-    expect(sr.textContent).toContain("Watch -10.0% (0 pos)");
-    expect(sr.textContent).not.toContain("PnL -10.0%");
-
-    await click(sr, "Exit 100%");
+    await click(sr, "Sell 100%");
     expect(sr.textContent).toContain("No Position");
     expect(messages().filter((m) => m.type === "API_BUILD_TX")).toHaveLength(0);
 
     await click(sr, "Buy 0.1 SOL");
     expect(sr.textContent).toContain("Insufficient SOL");
     expect(messages().filter((m) => m.type === "API_BUILD_TX")).toHaveLength(0);
+  });
+
+  it("auto-subscribes to Anti-Rug on buy and toggles protection via UPDATE_GUARD_LEVELS", async () => {
+    const hud = await mountHud();
+    const sr = hud.getShadowRoot();
+
+    const toggle = sr.querySelector<HTMLButtonElement>(
+      '[aria-label="Anti-Rug Protection"]',
+    );
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+
+    await click(sr, "Buy 0.1 SOL");
+    const subs = messages().filter((m) => m.type === "SUBSCRIBE_GUARD");
+    expect(subs).toHaveLength(1);
+    expect(subs[0]).toMatchObject({
+      type: "SUBSCRIBE_GUARD",
+      subscription: {
+        type: "SUBSCRIBE_POSITION",
+        mint: fixtures.mintA,
+        antiRugEnabled: true,
+      },
+    });
+
+    await click(sr, "Anti-Rug Protection");
+    expect(
+      sr
+        .querySelector('[aria-label="Anti-Rug Protection"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(storageData[HUD_SETTINGS_KEY]).toMatchObject({
+      antiRugEnabled: false,
+    });
+    const updates = messages().filter((m) => m.type === "UPDATE_GUARD_LEVELS");
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      type: "UPDATE_GUARD_LEVELS",
+      subscription: {
+        type: "UPDATE_POSITION_LEVELS",
+        mint: fixtures.mintA,
+        antiRugEnabled: false,
+      },
+    });
+  });
+
+  it("expands HUD_STYLES without corrupted tokens and prevents duplicate HUD hosts on re-mount", async () => {
+    expect(HUD_STYLES).not.toContain("undefined");
+    expect(HUD_STYLES).not.toMatch(/[$~][0-9A-Za-z]/);
+    expect(HUD_STYLES).toContain(".velti-hud{");
+    expect(HUD_STYLES).toContain(".ar{border-top:1px solid #1C1E26;");
+
+    const first = createHudRuntime({
+      adapter: axiomAdapter,
+      initialMint: fixtures.mintA,
+      debounceMs: 0,
+    });
+    const second = createHudRuntime({
+      adapter: axiomAdapter,
+      initialMint: fixtures.mintA,
+      debounceMs: 0,
+    });
+    runtime = second;
+    await flushMicrotasks();
+
+    expect(document.querySelectorAll("#velti-shadow-host")).toHaveLength(1);
+    first.destroy();
   });
 });

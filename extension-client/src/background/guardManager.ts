@@ -51,6 +51,8 @@ export class GuardManager {
         this.state.positions.size > 0 &&
         this.deps.getSolPriceUsd?.() === undefined
       ) {
+        // The wire price tick is USD-only. Obtain a real SOL quote outside the
+        // execution path, including after a cold service-worker wake.
         try {
           const wallet = this.session.identity();
           const balances = await this.api.authenticated((token) =>
@@ -314,6 +316,8 @@ export class GuardManager {
               tip ? "dual" : "rpc",
             );
           } catch (error) {
+            // A fresh event timestamp cannot prove that its blockhash is live.
+            // Only a definitive expiry permits rebuilding this direct exit.
             if (
               !(error instanceof Error) ||
               !/blockhash.*(?:not found|expired)|transaction.*expired|block height exceeded/i.test(

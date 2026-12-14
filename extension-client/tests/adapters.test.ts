@@ -6,6 +6,7 @@ import { WSOL_MINT } from "../src/adapters/solanaMint";
 const mint = "9xQeWvG816bUx9EPf7FspnM9B3nMgWMPwFuQKkQ5eRsU";
 const cases: [string, string][] = [
   ["axiom", "https://axiom.trade/meme/"],
+  ["axiom", "https://axiom.trade/token/"],
   ["gmgn", "https://gmgn.ai/sol/token/abc_"],
   ["fomo", "https://app.fomo.family/token/"],
   ["terminal", "https://terminal.trade/trade/"],

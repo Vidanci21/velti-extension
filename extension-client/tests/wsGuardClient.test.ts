@@ -341,14 +341,14 @@ describe("authenticated WebSocket lifecycle", () => {
     expect(socket.send).toHaveBeenCalledExactlyOnceWith(
       JSON.stringify(position),
     );
-
+    // Must not time out after 10s waiting for AUTH_OK.
     await vi.advanceTimersByTimeAsync(12_000);
     expect(socket.close).not.toHaveBeenCalled();
     expect(client.isConnected()).toBe(true);
-
+    // Heartbeat runs normally at 18s.
     await vi.advanceTimersByTimeAsync(6_000);
     expect(socket.send).toHaveBeenCalledWith(expect.stringContaining("PING"));
-
+    // Server events flow without AUTH_OK.
     const tick = {
       type: "PRICE_TICK",
       wallet: position.wallet,
@@ -362,7 +362,7 @@ describe("authenticated WebSocket lifecycle", () => {
     };
     socket.frame(JSON.stringify(tick));
     expect(onEvent).toHaveBeenCalledWith(tick);
-
+    // Stray AUTH_OK is ignored without replaying subscriptions again.
     const sendsBefore = socket.send.mock.calls.length;
     socket.authenticate(position.wallet);
     expect(socket.send.mock.calls.length).toBe(sendsBefore);

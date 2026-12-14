@@ -139,7 +139,7 @@ export class SolanaTransferExecutor {
       throw new Error("Transfer does not match a fresh trusted build");
     const { body, build } = pending;
     this.validateSolanaTransferBuild(body, build);
-
+    // Consume synchronously before signing or relaying can yield.
     this.state.pendingSolTransfers.delete(requestId);
     this.session.assertSession(generation, keypair);
     const signedTxBase64 = signSerializedVersionedTx(

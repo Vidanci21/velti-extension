@@ -77,6 +77,7 @@ async function legacyPayload(
   };
 }
 
+// PBKDF2 intentionally performs production-strength work; allow slower CI hosts.
 describe("local wallet cryptography", { timeout: 30_000 }, () => {
   it("encrypts with metadata authentication and rejects a wrong password", async () => {
     const wallet = generateWalletKeypair();
@@ -206,7 +207,7 @@ describe("local wallet cryptography", { timeout: 30_000 }, () => {
     expect(
       verify(null, Buffer.from(message, "utf8"), publicKey, signature),
     ).toBe(true);
-    expect(verify(null, Buffer.from(message + "x"), publicKey, signature)).toBe(
+    expect(verify(null, Buffer.from(`${message}x`), publicKey, signature)).toBe(
       false,
     );
   });
@@ -283,7 +284,7 @@ describe("local wallet cryptography", { timeout: 30_000 }, () => {
       Buffer.from(signSerializedVersionedTx(serialized, wallet), "base64"),
     );
     expect(signed.signatures[0]?.some((byte) => byte !== 0)).toBe(true);
-    expect(() => signSerializedVersionedTx(serialized + "!", wallet)).toThrow(
+    expect(() => signSerializedVersionedTx(`${serialized}!`, wallet)).toThrow(
       "Base64",
     );
   });

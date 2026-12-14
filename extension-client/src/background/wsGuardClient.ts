@@ -76,7 +76,7 @@ export class WsGuardClient {
     old?.close();
     if (clearPositions) this.positions.clear();
   }
-
+  /** The service worker owns the single persisted subscription record. */
   async restoreSubscriptions(
     positions: readonly GuardSubscribeMessage[],
   ): Promise<void> {
@@ -124,7 +124,7 @@ export class WsGuardClient {
     this.positions.set(key, updated);
     this.send(message);
   }
-
+  /** Called by both the short heartbeat and the service worker alarm. */
   pingOrReconnect(): void {
     if (this.stopped) return;
     if (!this.socket || this.socket.readyState >= 2) {

@@ -126,11 +126,31 @@ export class BackgroundService {
 }
 
 export function installBackground(): BackgroundService {
+  // Session secrets must never be readable by content scripts.
   const trustedStorage = Promise.resolve(
     chrome.storage.session?.setAccessLevel?.({
       accessLevel: "TRUSTED_CONTEXTS",
     }),
   );
+  // Open native Chrome Side Panel on toolbar icon click (Phantom pattern)
+  const configureSidePanelBehavior = () => {
+    void chrome.sidePanel
+      ?.setPanelBehavior?.({ openPanelOnActionClick: true })
+      ?.catch(() => undefined);
+    void chrome.sidePanel
+      ?.setOptions?.({ path: "src/popup/index.html", enabled: true })
+      ?.catch(() => undefined);
+  };
+  configureSidePanelBehavior();
+  chrome.runtime.onInstalled?.addListener(configureSidePanelBehavior);
+  chrome.runtime.onStartup?.addListener(configureSidePanelBehavior);
+  chrome.action?.onClicked?.addListener((tab) => {
+    if (tab.windowId !== undefined) {
+      void chrome.sidePanel
+        ?.open?.({ windowId: tab.windowId })
+        ?.catch(() => undefined);
+    }
+  });
   const service = new BackgroundService({
     extensionId: chrome.runtime.id,
     popupUrl: chrome.runtime.getURL("src/popup/index.html"),
@@ -187,21 +207,44 @@ export function installBackground(): BackgroundService {
     },
     broadcastSessionState: async ({ unlocked, activeHudTabId }) => {
       const tabs = await chrome.tabs.query({});
+      const contentFiles =
+        chrome.runtime.getManifest?.().content_scripts?.[0]?.js ?? [];
       await Promise.allSettled(
         tabs
           .filter(
             (tab) => tab.id !== undefined && tab.url && supportedUrl(tab.url),
           )
-          .map((tab) =>
-            chrome.tabs.sendMessage(tab.id!, {
+          .map(async (tab) => {
+            const tabId = tab.id!;
+            const hudActive =
+              unlocked && activeHudTabId !== null && tabId === activeHudTabId;
+            const payload = {
               type: "SESSION_STATE_BROADCAST",
               unlocked,
-              hudActive:
-                unlocked &&
-                activeHudTabId !== null &&
-                tab.id === activeHudTabId,
-            }),
-          ),
+              hudActive,
+            };
+            try {
+              await chrome.tabs.sendMessage(tabId, payload);
+            } catch {
+              if (
+                hudActive &&
+                contentFiles.length > 0 &&
+                chrome.scripting?.executeScript
+              ) {
+                await chrome.scripting.executeScript({
+                  target: { tabId },
+                  files: contentFiles,
+                });
+                for (const ms of [200, 450]) {
+                  await new Promise((r) => setTimeout(r, ms));
+                  try {
+                    await chrome.tabs.sendMessage(tabId, payload);
+                    break;
+                  } catch {}
+                }
+              }
+            }
+          }),
       );
     },
     scheduleAutoLock: (delayMs) => {

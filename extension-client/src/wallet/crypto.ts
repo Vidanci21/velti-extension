@@ -19,7 +19,7 @@ export interface EncryptedWalletPayload {
   readonly saltBase64: string;
   readonly iterations: number;
   readonly createdAt: string;
-
+  /** Absent only in legacy, unauthenticated-metadata payloads. */
   readonly aadBound?: boolean;
 }
 
@@ -32,6 +32,7 @@ export function zeroize(bytes: Uint8Array): void {
   bytes.fill(0);
 }
 
+/** web3.js secretKey is a copying getter. Wipe the owned backing array instead. */
 export function zeroizeKeypair(keypair: Keypair): void {
   const internal: unknown = Reflect.get(keypair, "_keypair");
   if (typeof internal !== "object" || internal === null) {
@@ -329,6 +330,7 @@ export type EncryptedVault =
 export const generateWalletMnemonic = (): string =>
   generateMnemonic(wordlist, 128);
 
+/** All four SLIP-0010 Ed25519 indices are hardened: m/44'/501'/0'/0'. */
 export async function deriveSolanaKeypair(mnemonic: string): Promise<Keypair> {
   const seed = mnemonicToSeedSync(mnemonic);
   const hmac = async (
@@ -427,7 +429,7 @@ function vaultMetadata(
     JSON.stringify({
       version: payload.version,
       publicKey: payload.publicKey,
-
+      // V2 ciphertext authenticates this stored value, including its casing.
       ...(payload.version === 2 ? { evmAddress: payload.evmAddress } : {}),
       hasMnemonic: payload.hasMnemonic,
       ivBase64: payload.ivBase64,
@@ -561,7 +563,7 @@ export async function decryptWalletMaterial(
       (fields.mnemonic !== undefined && typeof fields.mnemonic !== "string")
     )
       throw new Error("Invalid wallet material");
-
+    // Legacy EVM plaintext is deliberately ignored and never returned or copied.
     const material: WalletMaterial = {
       ...(typeof fields.mnemonic === "string"
         ? { mnemonic: fields.mnemonic }

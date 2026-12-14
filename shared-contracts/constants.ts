@@ -1,3 +1,8 @@
+/**
+ * Axiom Guard v2 — Pure Solana-Only Constants & Enums
+ * Zero runtime imports. Safe for ultra-light Content Script (<30 KB) and Service Worker.
+ */
+
 export type TradingPlatform =
   | "axiom"
   | "gmgn"
@@ -40,6 +45,10 @@ export const PLATFORM_LABELS: Readonly<Record<TradingPlatform, string>> = {
   pumpfun: "Pump.fun",
 };
 
+/**
+ * Competitor baseline taker fee in basis points (bps) used to compute net user savings.
+ * Axiom charges 0.95% (95 bps); GMGN, Fomo, Terminal, Padre, Photon, BullX, etc. charge 1.00% (100 bps).
+ */
 export const PLATFORM_BASE_FEE_BPS: Readonly<Record<TradingPlatform, number>> =
   {
     axiom: 95,

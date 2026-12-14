@@ -1,15 +1,28 @@
-export function maintainHudHost(host: HTMLElement): () => void {
+/** Keep the same closed shadow host alive across terminal body/main replacements. */
+export function maintainHudHost(
+  host: HTMLElement,
+  tok?: string,
+  onDrop?: () => void,
+): () => void {
+  const de = document.documentElement;
   let body: HTMLElement | null = null;
   const obs = new MutationObserver(() => mount());
   const mount = () => {
-    const p = document.body ?? document.documentElement;
+    if (tok && de.dataset.vh !== tok) {
+      obs.disconnect();
+      host.remove();
+      onDrop?.();
+      return;
+    }
+    const b = document.body,
+      p = b ?? de;
     if (host.parentElement !== p) p.appendChild(host);
-    if (document.body && document.body !== body) {
-      body = document.body;
-      obs.observe(body, { childList: true });
+    if (b && b !== body) {
+      body = b;
+      obs.observe(b, { childList: true });
     }
   };
-  obs.observe(document.documentElement, { childList: true });
+  obs.observe(de, { childList: true });
   mount();
   return () => obs.disconnect();
 }

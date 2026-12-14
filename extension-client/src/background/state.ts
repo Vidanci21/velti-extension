@@ -8,6 +8,8 @@ import type {
 } from "../../../shared-contracts/api-types";
 import type { GuardTransport, PendingBuild } from "./types";
 
+/** Shared worker state. Managers use the same maps and generation so locking
+ * invalidates every pending signer synchronously. Constructed only by the facade. */
 export class BackgroundState {
   keypair: Keypair | null = null;
   generation = 0;

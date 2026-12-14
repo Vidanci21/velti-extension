@@ -8,6 +8,11 @@ import type {
   HudRuntimeResponse,
 } from "./hudProtocol";
 
+/**
+ * Layer 3 (Popup) <-> Layer 2 (Background Service Worker) protocol.
+ * Zero crypto / RPC / @solana/web3.js imports.
+ */
+
 export interface WalletPreferences {
   customTokens?: readonly string[];
   referralCode?: string;

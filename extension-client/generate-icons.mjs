@@ -59,18 +59,18 @@ for (const size of [16, 32, 48, 128]) {
         continue;
       }
 
-      
+      // Subtle 1px-like ceramic rim
       const isRim = bgDist > -0.06;
       let r = isRim ? 42 : 16;
       let g = isRim ? 46 : 18;
       let b = isRim ? 54 : 23;
 
-      
+      // Crisp geometric "V" monogram
       const dLeft = pointToSegDist(ux, uy, -0.46, -0.42, 0.0, 0.48);
       const dRight = pointToSegDist(ux, uy, 0.0, 0.48, 0.46, -0.42);
       const dV = Math.min(dLeft, dRight);
       if (dV <= stroke) {
-        
+        // Subtle mint-porcelain gradient along Y
         const t = Math.max(0, Math.min(1, (uy + 0.45) / 0.95));
         r = Math.round(240 - t * 188);
         g = Math.round(248 - t * 34);

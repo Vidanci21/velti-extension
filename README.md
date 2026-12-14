@@ -45,6 +45,12 @@ npm run build
 
 The production Chrome Web Store bundle is generated in `extension-client/dist/` and checked against the `<30 KB` content-script size gate automatically.
 
+### Early Alpha Release Checksum (`v0.1.0`)
+
+- Package: `velti-extension-v0.1.0.zip` (`306,522` bytes, 19 files)
+- SHA-256: `62c03621443816ab7d55203e65366b86ab1ebc8980474e96ea9c60c970ccb30a`
+- Recommendation: During Early Alpha, we recommend using a dedicated Solana trading wallet rather than your primary cold storage wallet.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).

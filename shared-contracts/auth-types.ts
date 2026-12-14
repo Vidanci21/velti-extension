@@ -1,3 +1,7 @@
+/**
+ * Axiom Guard v2 — Auth, Health, Metrics, Helius Webhook & Debug Contracts
+ */
+
 import type { GuardExitTriggerReason } from "./hud-types.js";
 
 export interface RegisterUserRequest {

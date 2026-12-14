@@ -78,8 +78,9 @@ export class PositionStore {
     this.state.armedExits.delete(mint);
     const position = this.state.positions.get(mint);
     if (!position) return;
-
+    // An old token quantity must not be used by the next rolling signature.
     if (reason === "TAKE_PROFIT") {
+      // Preserve backend's one-shot tpTriggered latch by not re-sending SUBSCRIBE_POSITION.
       const {
         positionTokens: _positionTokens,
         takeProfitPct: _takeProfitPct,

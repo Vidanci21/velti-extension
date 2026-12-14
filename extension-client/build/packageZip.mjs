@@ -10,8 +10,8 @@ import {
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROD_HTTPS_ORIGIN = "https://nekrasov73.duckdns.org";
-const PROD_WSS_ORIGIN = "wss://nekrasov73.duckdns.org";
+const PROD_HTTPS_ORIGIN = "https://api.velti.fun";
+const PROD_WSS_ORIGIN = "wss://api.velti.fun";
 const PROD_HOST_PERMISSION = `${PROD_HTTPS_ORIGIN}/*`;
 
 const FORBIDDEN_HOST_PERMISSION_PATTERNS = [
@@ -20,6 +20,7 @@ const FORBIDDEN_HOST_PERMISSION_PATTERNS = [
   "localhost",
   "127.0.0.1",
   "45.148.31.78",
+  "nekrasov73.duckdns.org",
 ];
 
 const FORBIDDEN_ASSET_SUBSTRINGS = [
@@ -29,11 +30,15 @@ const FORBIDDEN_ASSET_SUBSTRINGS = [
   "ws://localhost:",
   "http://127.0.0.1:",
   "ws://127.0.0.1:",
+  "nekrasov73.duckdns.org",
   "@vite/client",
 ];
 
 const TEXT_EXTENSIONS = new Set([".js", ".html", ".css", ".json"]);
 
+// Upstream @solana/web3.js bundles a default parameter `address = "ws://localhost:8080"` on its
+// internal WebSocket client constructor; ignore only that exact minified constructor signature
+// so any actual dev URL anywhere else still fails the check.
 const UPSTREAM_SOLANA_WS_DEFAULT =
   /constructor\([A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*="ws:\/\/localhost:8080",\{autoconnect:/g;
 
@@ -91,7 +96,7 @@ function main() {
     fail(`Invalid package.json version: ${String(version)}`);
   }
 
-  const zipName = `axiom-guard-extension-v${version}.zip`;
+  const zipName = `velti-extension-v${version}.zip`;
   const zipPath = join(extensionDir, zipName);
 
   console.log("[packageZip] Cleaning dist/ and running TLS production build...");
@@ -114,6 +119,11 @@ function main() {
   if (typeof manifest.version !== "string" || manifest.version.length === 0) {
     fail("dist/manifest.json missing valid version");
   }
+  if (manifest.version !== version) {
+    fail(
+      `Version mismatch: package.json (${version}) !== manifest.json (${manifest.version})`,
+    );
+  }
 
   const icons = Object.entries(manifest.icons ?? {});
   if (icons.length === 0) {
@@ -125,8 +135,10 @@ function main() {
 
   assertDistFile(
     distDir,
-    manifest.action?.default_popup,
-    "action.default_popup",
+    manifest.side_panel?.default_path ?? manifest.action?.default_popup,
+    manifest.side_panel?.default_path
+      ? "side_panel.default_path"
+      : "action.default_popup",
   );
   assertDistFile(
     distDir,
@@ -184,7 +196,11 @@ function main() {
   for (const fullPath of files) {
     const relPath = relative(distDir, fullPath);
     const baseName = relPath.split("/").pop() ?? "";
-    if (/\.map$/i.test(baseName) || /^\.env/i.test(baseName)) {
+    if (
+      /\.map$/i.test(baseName) ||
+      /^\.env/i.test(baseName) ||
+      baseName === "preview.html"
+    ) {
       fail(`Forbidden artifact in dist/: ${relPath}`);
     }
     const ext = extname(fullPath).toLowerCase();

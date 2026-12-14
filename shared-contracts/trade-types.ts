@@ -1,3 +1,7 @@
+/**
+ * Axiom Guard v2 — Solana Trade, Transfer, Relay, Balances & History Contracts
+ */
+
 import type { TradingPlatform } from "./constants.js";
 import type {
   FeeBreakdown,
@@ -10,7 +14,7 @@ export interface BuildTxRequest {
   readonly mint: string;
   readonly side: TradeSide;
   readonly platform: TradingPlatform;
-
+  /** For buy: SOL amount; for sell: percentage 1..100 or token amount */
   readonly amountSol?: number;
   readonly sellPct?: number;
   readonly slippageBps: number;
@@ -36,7 +40,7 @@ export interface BuildSolanaTransferRequest {
   readonly wallet: string;
   readonly recipient: string;
   readonly amountHuman: string;
-
+  /** Omit for native SOL; provide mint address for SPL / Token-2022 transfer. */
   readonly tokenMint?: string;
   readonly priorityFeeLamports?: number;
 }

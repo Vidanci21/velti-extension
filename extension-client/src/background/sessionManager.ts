@@ -88,6 +88,7 @@ export class SessionManager {
   }
 
   checkAutoLock(): boolean {
+    // Also runs during hydration, before constructing a signing keypair.
     if (this.state.unlockedAt === null) return false;
     if (
       this.state.now() - this.state.unlockedAt >= HARD_AUTO_LOCK_CEILING_MS ||

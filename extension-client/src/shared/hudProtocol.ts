@@ -7,6 +7,11 @@ import type {
   SimulateRugRequest,
 } from "../../../shared-contracts/api-types";
 
+/**
+ * Layer 1 (Content Script / HUD) <-> Layer 2 (Background Service Worker) protocol.
+ * MUST remain strictly zero-crypto and zero-dependency (no @solana/web3.js, buffer, react, or wallet imports).
+ */
+
 export interface WalletStatusData {
   readonly exists: boolean;
   readonly unlocked: boolean;

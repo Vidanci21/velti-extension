@@ -2,6 +2,7 @@ import { webcrypto } from "node:crypto";
 import { Buffer } from "buffer";
 import type { EncryptedWalletPayloadV2 } from "../src/wallet/crypto";
 
+/** Historical V2 encryption format, independent of the current vault writer. */
 export async function legacyV2Vault(
   material: Record<string, string>,
   password: string,

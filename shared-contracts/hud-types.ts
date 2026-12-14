@@ -1,3 +1,8 @@
+/**
+ * Axiom Guard v2 — HUD & WebSocket /ws/guard Type Contracts
+ * Type-only imports from ./constants.js — zero runtime footprint.
+ */
+
 import type {
   FeeTierCode,
   FeeTierConfig,
@@ -68,6 +73,10 @@ export interface UserStatsResponse {
   readonly activeReferralsCount: number;
   readonly tradesCount: number;
 }
+
+// ============================================================================
+// WebSocket /ws/guard Contracts
+// ============================================================================
 
 export interface GuardSubscribeMessage {
   readonly type: "SUBSCRIBE_POSITION";

@@ -44,7 +44,7 @@ const SPECS: readonly [
   string,
   number,
 ][] = [
-  ["axiom", "Axiom", 1, "axiom.trade", "meme|t", "token", 0],
+  ["axiom", "Axiom", 1, "axiom.trade", "meme|token|t", "token", 0],
   ["gmgn", "GMGN", 1, "gmgn.ai", "sol/token", "", 0],
   ["fomo", "Fomo", 1, "fomo.family,app.fomo.family", "token|trade", "mint", 0],
   ["terminal", "Terminal", 1, "terminal.trade", "trade|token|solana", "", 0],

@@ -221,7 +221,7 @@ describe("transaction signing policy properties", () => {
             malformed = valid.slice(0, index % valid.length);
           else if (mutation === "unsupported version") {
             malformed = Uint8Array.from(valid);
-
+            // One shortvec signature count byte, followed by one 64-byte signature.
             expect(malformed[65]).toBe(0x80);
             malformed[65] = 0x80 | (1 + (index % 127));
           } else malformed = Uint8Array.from([...valid, index % 256]);

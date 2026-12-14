@@ -8,8 +8,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   const permissions = endpointPermissions(
     [
-      env.VITE_API_URL ?? "https://nekrasov73.duckdns.org",
-      env.VITE_WS_URL ?? "wss://nekrasov73.duckdns.org",
+      env.VITE_API_URL ?? "https://api.velti.fun",
+      env.VITE_WS_URL ?? "wss://api.velti.fun",
       env.VITE_RPC_URL ?? "https://api.mainnet-beta.solana.com",
     ],
     env.VITE_REQUIRE_TLS === "true",

@@ -1,0 +1,325 @@
+/* Screen 01 · Onboarding — Flat Industrial Dark Fintech */
+
+.velti-ob-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 360px;
+  min-height: 100%;
+  overflow: hidden;
+  background-color: #0a0a0a;
+  color: #f4f4f6;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+  isolation: isolate;
+}
+
+/* Internal background stack */
+.velti-ob-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.velti-ob-bg[data-visible="true"] {
+  opacity: 1;
+}
+
+.velti-ob-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Silent 1px top ruler ticks + #FF4D00 X-tracking notch */
+.velti-ob-ruler {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 10px;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 0 8px;
+  pointer-events: none;
+  border-top: 1px solid #131419;
+}
+
+.velti-ob-tick {
+  width: 1px;
+  height: 4px;
+  background-color: #1d1f26;
+}
+
+.velti-ob-tick-major {
+  height: 7px;
+  background-color: #272a33;
+}
+
+.velti-ob-notch {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 5px;
+  height: 3px;
+  background-color: #ff4d00;
+  will-change: transform;
+}
+
+/* Foreground chrome */
+.velti-ob-layer {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+/* Centered brand wordmark block */
+.velti-ob-hero {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 10px 0;
+}
+
+.velti-ob-measure {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  left: -9999px;
+  top: -9999px;
+}
+
+.velti-ob-wordmark-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 4px 0;
+  margin: 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: inherit;
+  outline: none;
+}
+
+.velti-ob-wordmark-btn:focus-visible {
+  outline: 1px solid #ff4d00;
+  outline-offset: 4px;
+}
+
+.velti-ob-stage {
+  position: relative;
+  width: 340px;
+  height: 98px;
+  opacity: 0;
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.velti-ob-stage[data-ready="true"] {
+  opacity: 1;
+}
+
+.velti-ob-tile-slot {
+  position: absolute;
+  left: 0;
+  will-change: transform, opacity;
+}
+
+.velti-ob-word-text {
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 48px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.035em;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.velti-ob-word-slot {
+  position: absolute;
+  left: 0;
+  top: 25px;
+  z-index: 5;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.velti-ob-underline {
+  position: absolute;
+  bottom: 4px;
+  height: 4px;
+  background-color: #ff4d00;
+  transform-origin: left center;
+  pointer-events: none;
+}
+
+/* Centered 2-line subtitle */
+.velti-ob-subtitle-mask {
+  margin-top: 14px;
+  max-width: 240px;
+  overflow: hidden;
+}
+
+.velti-ob-subtitle {
+  margin: 0;
+  text-align: center;
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.48;
+  color: #9a9ca6;
+  transform: translateY(100%);
+  opacity: 0;
+  transition:
+    transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.velti-ob-subtitle[data-revealed="true"] {
+  transform: translateY(0);
+  opacity: 1;
+}
+
+/* Bottom action stack (padding: 0 20px 22px, 10px gap) */
+.velti-ob-bottom {
+  flex-shrink: 0;
+  padding: 0 20px 22px;
+  display: flex;
+  flex-direction: column;
+}
+
+.velti-ob-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.velti-ob-stagger {
+  opacity: 0;
+  transform: translateY(14px);
+  transition:
+    opacity 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 110ms ease,
+    border-color 110ms ease,
+    box-shadow 80ms ease;
+}
+
+.velti-ob-stagger[data-revealed="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.velti-ob-btn-primary {
+  width: 100%;
+  min-height: 46px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 6px;
+  background-color: #d94100;
+  color: #ffffff;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 3px 0 #7a2300;
+}
+
+.velti-ob-btn-primary:hover {
+  background-color: #eb4700;
+}
+
+.velti-ob-btn-primary:active {
+  background-color: #bd3800;
+  transform: translateY(3px);
+  box-shadow: 0 0 0 #7a2300;
+}
+
+.velti-ob-btn-primary:focus-visible {
+  outline: 1px solid #ff4d00;
+  outline-offset: 2px;
+}
+
+.velti-ob-btn-secondary {
+  width: 100%;
+  min-height: 54px;
+  padding: 9px 16px;
+  border: 1px solid #24262e;
+  border-radius: 6px;
+  background-color: #111216;
+  color: #f4f4f6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  box-shadow: 0 3px 0 #1c1f28;
+}
+
+.velti-ob-btn-secondary:hover {
+  border-color: #383b47;
+  background-color: #17181e;
+}
+
+.velti-ob-btn-secondary:active {
+  background-color: #0c0d11;
+  transform: translateY(3px);
+  box-shadow: 0 0 0 #1c1f28;
+}
+
+.velti-ob-btn-secondary:focus-visible {
+  outline: 1px solid #ff4d00;
+  outline-offset: 2px;
+}
+
+.velti-ob-btn-secondary-title {
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: #f4f4f6;
+}
+
+.velti-ob-btn-secondary-sub {
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.25;
+  color: #636672;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .velti-ob-bg,
+  .velti-ob-stage,
+  .velti-ob-subtitle,
+  .velti-ob-stagger {
+    transition: none !important;
+  }
+}

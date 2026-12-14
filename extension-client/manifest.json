@@ -8,7 +8,8 @@
     "notifications",
     "alarms",
     "idle",
-    "activeTab"
+    "sidePanel",
+    "scripting"
   ],
   "host_permissions": [
     "https://api.velti.fun/*",
@@ -31,34 +32,18 @@
     "type": "module"
   },
   "action": {
-    "default_popup": "src/popup/index.html",
-    "default_title": "Velti"
+    "default_title": "Velti",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "src/popup/index.html"
   },
   "content_scripts": [
-    {
-      "matches": [
-        "https://axiom.trade/*",
-        "https://*.axiom.trade/*",
-        "https://gmgn.ai/*",
-        "https://*.gmgn.ai/*",
-        "https://fomo.family/*",
-        "https://app.fomo.family/*",
-        "https://terminal.trade/*",
-        "https://*.terminal.trade/*",
-        "https://trade.padre.gg/*",
-        "https://photon-sol.tinyastro.io/*",
-        "https://neo.bullx.io/*",
-        "https://dexscreener.com/*",
-        "https://pump.fun/*"
-      ],
-      "js": [
-        "src/content/chartBridge.ts"
-      ],
-      "run_at": "document_start",
-      "all_frames": true,
-      "match_about_blank": true,
-      "world": "MAIN"
-    },
     {
       "matches": [
         "https://axiom.trade/*",

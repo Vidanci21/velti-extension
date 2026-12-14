@@ -138,7 +138,7 @@ describe("versioned transaction signing policy", () => {
       space: 0,
       programId: SystemProgram.programId,
     });
-
+    // Remove the extra signer to ensure this tests opcode handling directly.
     const account = create.keys[1];
     if (account) account.isSigner = false;
     expect(() => validate(transaction([create]))).toThrow("system transfer");
@@ -228,8 +228,8 @@ describe("versioned transaction signing policy", () => {
   it("rejects malformed Base64, garbage bytes and trailing transaction data", () => {
     const encoded = serialize(transaction([transfer(1n)]));
     for (const value of [
-      encoded + "!",
-      encoded + "\n",
+      `${encoded}!`,
+      `${encoded}\n`,
       "not a tx",
       Buffer.from([1, 2, 3]).toString("base64"),
       Buffer.concat([

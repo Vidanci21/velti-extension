@@ -1,6 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildQrMatrix } from "../src/popup/components/QrCode";
 import { Popup } from "../src/popup/Popup";
 import {
   type PopupRuntimeRequest,
@@ -54,21 +55,31 @@ async function clickAria(ariaLabel: string) {
   );
 }
 
-async function setInput(element: HTMLInputElement | null, value: string) {
+async function setInput(
+  element: HTMLInputElement | HTMLTextAreaElement | null,
+  value: string,
+) {
   expect(element).not.toBeNull();
   await act(async () => {
     if (element) {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )?.set?.call(element, value);
+      const proto =
+        element instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(
+        element,
+        value,
+      );
       element.dispatchEvent(new Event("input", { bubbles: true }));
     }
   });
 }
 
 async function input(selector: string, value: string) {
-  await setInput(container.querySelector<HTMLInputElement>(selector), value);
+  await setInput(
+    container.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector),
+    value,
+  );
 }
 
 async function submit(index = 0) {
@@ -84,6 +95,7 @@ async function submit(index = 0) {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
   handler = async (message) => {
     switch (message.type) {
       case "GET_WALLET_STATUS":
@@ -97,26 +109,33 @@ beforeEach(() => {
         return {
           chain: "solana",
           wallet: fixtures.wallet,
-          totalUsd: 150,
+          nativeSymbol: "SOL",
+          totalUsd: 175,
+          updatedAt: "2026-12-14T08:00:00.000Z",
           balances: [
             {
+              address: null,
               symbol: "SOL",
               name: "Solana",
               decimals: 9,
               rawBalance: "1000000000",
               uiBalance: "1.0",
+              priceUsd: 150,
               valueUsd: 150,
               isNative: true,
+              isStablecoin: false,
             },
             {
               symbol: "USDT",
-              name: "Tether USD",
+              name: "USDT",
               address: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
               decimals: 6,
               rawBalance: "25000000",
               uiBalance: "25",
+              priceUsd: 1,
               valueUsd: 25,
               isNative: false,
+              isStablecoin: true,
             },
           ],
           mode: "mock",
@@ -129,8 +148,14 @@ beforeEach(() => {
           mnemonic:
             "abandon ability able about above absent absorb abstract absurd abuse access accident",
         };
+      case "IMPORT_WALLET":
+        return {
+          publicKey: fixtures.wallet,
+        };
       case "EXPORT_PRIVATE_KEY":
         return "EXPORTED_SECRET";
+      case "EXPORT_MNEMONIC":
+        return "abandon ability able about above absent absorb abstract absurd abuse access accident";
       default:
         return undefined;
     }
@@ -152,8 +177,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("minimal SOL vault popup security", () => {
-  it("proxies authenticated health, balances, and stats through the worker", async () => {
+describe("Velti Side Panel-first security & UI flow", () => {
+  it("proxies authenticated health, balances, and stats on 03 Dashboard and supports odometer toggle, 03a Fee Tier, and 03b Asset Detail", async () => {
     await render();
     expect(messages()).toContainEqual({ type: "API_HEALTH" });
     expect(messages()).toContainEqual({
@@ -164,15 +189,44 @@ describe("minimal SOL vault popup security", () => {
       type: "API_BALANCES",
       wallet: fixtures.wallet,
     });
-    expect(container.textContent).toContain("1.0000 SOL");
-    expect(container.textContent).toContain("STARTER_65 · 65 bps");
-    expect(container.textContent).toContain("35%/90d → 15%");
-    expect(container.textContent).not.toContain("Ethereum");
-    expect(container.textContent).not.toContain("Robinhood");
-    expect(container.textContent).not.toContain("PRO_PASS");
+
+    // Odometer starts in USD and toggles cleanly to SOL without trailing "SOL" text suffix
+    const odo = container.querySelector<HTMLButtonElement>(
+      '[data-testid="velti-odometer"]',
+    );
+    expect(odo).not.toBeNull();
+    expect(odo?.getAttribute("data-currency")).toBe("USD");
+    await act(async () => {
+      odo?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(odo?.getAttribute("data-currency")).toBe("SOL");
+    expect(odo?.textContent).not.toContain("SOL");
+
+    // Collapsed Fee Tier bar opens 03a · Fee Tier (strictly no 1.00% strikethrough / Lifetime Volume)
+    const tierBar = container.querySelector<HTMLButtonElement>(
+      '[data-testid="velti-fee-tier-bar"]',
+    );
+    await act(async () => {
+      tierBar?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.textContent).toContain("Active Rate");
+    expect(container.textContent).toContain("Saved");
+    expect(container.textContent).toContain("Volume");
+    expect(container.textContent).toContain("0.30%");
+    expect(container.textContent).not.toContain("Lifetime Volume");
+    expect(container.textContent).not.toContain("Never Resets");
+
+    await clickAria("Back to dashboard");
+
+    // Clicking Solana asset row opens 03b · Asset Detail with ONLY Send and Receive
+    await clickContains("Solana");
+    expect(container.textContent).toContain("Send");
+    expect(container.textContent).toContain("Receive");
+    expect(container.textContent).not.toContain("Swap");
+    expect(container.textContent).not.toContain("Stake");
   });
 
-  it("enforces isolated vault generation (no external import UI), blocks weak passwords, normalizes referral, and requires seed backup ack", async () => {
+  it("blocks weak passwords on 01A, creates vault, and enforces 12-word recovery backup ack on 01B", async () => {
     let created = false;
     const oldHandler = handler;
     handler = (message) => {
@@ -191,52 +245,100 @@ describe("minimal SOL vault popup security", () => {
     };
 
     await render();
-    expect(container.textContent).toContain("Create Isolated SOL Vault");
-    expect(container.textContent).not.toContain("Import Existing");
+    expect(container.textContent).toContain("Create New Wallet");
+    await clickContains("Create New Wallet");
+    expect(container.textContent).toContain("Create Vault Password");
+    expect(container.textContent).toContain("Step 1 of 2");
 
-    const passwords = container.querySelectorAll<HTMLInputElement>(
-      'input[type="password"]',
-    );
-    expect(passwords).toHaveLength(2);
-
-    await setInput(passwords[0] ?? null, "12345678");
-    await setInput(passwords[1] ?? null, "12345678");
+    await input("#velti-new-password", "12345678");
+    await input("#velti-confirm-password", "12345678");
     await submit();
     expect(messages().filter((m) => m.type === "CREATE_WALLET")).toHaveLength(
       0,
     );
 
-    await setInput(passwords[0] ?? null, "Secure_Pass1!");
-    await setInput(passwords[1] ?? null, "Secure_Pass1!");
-    await input("#ag-referral-code", "  ref_xyz  ");
+    await input("#velti-new-password", "Secure_Pass1!");
+    await input("#velti-confirm-password", "Secure_Pass1!");
     await submit();
 
     expect(messages()).toContainEqual({
-      type: "SAVE_PREFERENCES",
-      preferences: { ...fixtures.preferences, referralCode: "REF_XYZ" },
+      type: "CREATE_WALLET",
+      password: "Secure_Pass1!",
     });
     expect(messages()).toContainEqual({
       type: "API_REGISTER",
-      body: { wallet: fixtures.wallet, referralCodeUsed: "REF_XYZ" },
+      body: { wallet: fixtures.wallet },
     });
 
     expect(container.textContent).toContain("12-Word Recovery Phrase");
-    const confirmBtn = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.textContent?.trim() === "I Saved My Phrase",
+    await click("Reveal Phrase");
+    expect(container.textContent).not.toContain("Reveal Phrase");
+
+    const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Open Velti Vault"),
     );
-    expect(confirmBtn?.disabled).toBe(true);
+    expect(openBtn?.disabled).toBe(true);
     const checkbox = container.querySelector<HTMLInputElement>(
       'input[type="checkbox"]',
     );
     await act(async () => {
       checkbox?.click();
     });
-    expect(confirmBtn?.disabled).toBe(false);
-    await click("I Saved My Phrase");
-    expect(container.textContent).toContain("SOL Vault Balance");
+    expect(openBtn?.disabled).toBe(false);
+    await clickContains("Open Velti Vault");
+    expect(
+      container.querySelector('[data-testid="velti-odometer"]'),
+    ).not.toBeNull();
   });
 
-  it("copies Solana address, toggles theme, and handles lock errors cleanly", async () => {
+  it("supports 01C Import Wallet (Private Key) -> Step 2 password encryption -> Dashboard", async () => {
+    let imported = false;
+    const oldHandler = handler;
+    handler = (message) => {
+      if (message.type === "GET_WALLET_STATUS") {
+        return Promise.resolve({
+          ...fixtures.status,
+          exists: imported,
+          unlocked: imported,
+          publicKey: imported ? fixtures.wallet : null,
+        });
+      }
+      if (message.type === "IMPORT_WALLET") {
+        imported = true;
+      }
+      return oldHandler(message);
+    };
+
+    await render();
+    await clickContains("Import Existing Wallet");
+    expect(container.textContent).toContain("Import Wallet");
+
+    await click("Private Key");
+    await input(
+      "#velti-import-pk",
+      "5MaiiCavjCmn9Hs1o3eznqDEhRwxo7pXiAYez7keQUviUkauRiTMD8DrESdrNjN8zd9mTmVhRvBJeg5vhyvgrAhG",
+    );
+    await submit();
+
+    expect(container.textContent).toContain("Create Vault Password");
+    expect(container.textContent).toContain("Step 2 of 2");
+
+    await input("#velti-new-password", "Secure_Pass1!");
+    await input("#velti-confirm-password", "Secure_Pass1!");
+    await submit();
+
+    expect(messages()).toContainEqual({
+      type: "IMPORT_WALLET",
+      input:
+        "5MaiiCavjCmn9Hs1o3eznqDEhRwxo7pXiAYez7keQUviUkauRiTMD8DrESdrNjN8zd9mTmVhRvBJeg5vhyvgrAhG",
+      password: "Secure_Pass1!",
+    });
+    expect(
+      container.querySelector('[data-testid="velti-odometer"]'),
+    ).not.toBeNull();
+  });
+
+  it("copies Solana address and handles lock errors cleanly", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -252,18 +354,15 @@ describe("minimal SOL vault popup security", () => {
     await clickAria("Copy Solana address");
     expect(writeText).toHaveBeenLastCalledWith(fixtures.wallet);
 
-    await clickAria("Toggle theme");
-    expect(container.querySelector(".theme-dark")).not.toBeNull();
-
-    await click("Lock");
+    await clickAria("Lock");
     expect(container.textContent).toContain("Worker unavailable");
   });
 
   it("auto-hides exported secrets after 30s and clears timers on unmount", async () => {
     await render();
-    await clickContains("Settings, Backup");
+    await clickAria("Settings");
     await click("Export Private Key");
-    await input('input[type="password"]', "secure-pass");
+    await input("#velti-export-pass", "secure-pass");
     await submit();
     expect(container.textContent).toContain("EXPORTED_SECRET");
 
@@ -277,7 +376,7 @@ describe("minimal SOL vault popup security", () => {
     });
     expect(container.textContent).not.toContain("EXPORTED_SECRET");
 
-    await input('input[type="password"]', "secure-pass");
+    await input("#velti-export-pass", "secure-pass");
     await submit();
     expect(vi.getTimerCount()).toBe(1);
     await act(async () => root.unmount());
@@ -285,7 +384,7 @@ describe("minimal SOL vault popup security", () => {
     root = createRoot(container);
   });
 
-  it("requires explicit reset confirmation on the locked screen", async () => {
+  it("requires explicit reset confirmation on 02 Unlock Vault", async () => {
     const oldHandler = handler;
     let deleted = false;
     handler = (message) => {
@@ -304,17 +403,20 @@ describe("minimal SOL vault popup security", () => {
       return oldHandler(message);
     };
     await render();
-    await click("Reset Vault");
+    expect(container.textContent).toContain("GLAD TO SEE YOU AGAIN");
+    expect(container.textContent).toContain("Unlock Vault");
+
+    await click("Forgot password? Reset wallet");
     expect(messages().some((m) => m.type === "DELETE_WALLET")).toBe(false);
     await click("Cancel");
     expect(messages().some((m) => m.type === "DELETE_WALLET")).toBe(false);
-    await click("Reset Vault");
+    await click("Forgot password? Reset wallet");
     await click("Confirm Reset");
     expect(messages()).toContainEqual({ type: "DELETE_WALLET" });
-    expect(container.textContent).toContain("Vault reset.");
+    expect(container.textContent).toContain("Create New Wallet");
   });
 
-  it("builds/signs zero-fee Solana withdrawals and discards stale builds when closing Withdraw", async () => {
+  it("renders Level-H QR + strictly 3 slogans on 04 Deposit, single Network Fee on 05 Withdraw, and discards stale builds on Back", async () => {
     let resolveBuild: (value: unknown) => void = () => {};
     const oldHandler = handler;
     handler = (message) => {
@@ -323,31 +425,49 @@ describe("minimal SOL vault popup security", () => {
           resolveBuild = resolve;
         });
       }
-      if (message.type === "SIGN_AND_SEND_SOL_TRANSFER") {
-        return Promise.resolve({
-          txSignature: "5SolSendSigMock1111111111111111111111111111111111",
-          confirmed: true,
-          explorerUrl:
-            "https://solscan.io/tx/5SolSendSigMock1111111111111111111111111111111111",
-          mode: "mock",
-        });
-      }
       return oldHandler(message);
     };
+
+    // Level-H QR matrix is >= 29x29 for Solana pubkey
+    const matrix = buildQrMatrix(fixtures.wallet);
+    expect(matrix.size).toBeGreaterThanOrEqual(29);
 
     await render();
     await click("Deposit");
     expect(container.textContent).toContain(fixtures.wallet);
+    expect(container.querySelector('svg[role="img"]')).not.toBeNull();
+
+    // Verify strictly the 3 approved slogans cycle
+    const sloganBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="velti-deposit-slogan"]',
+    );
+    expect(sloganBtn?.textContent).toBe("FUEL THE VAULT");
+    await act(async () => {
+      sloganBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(sloganBtn?.textContent).toBe("LOAD THE CLIP");
+    await act(async () => {
+      sloganBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(sloganBtn?.textContent).toBe("FEED THE ODOMETER");
+    await act(async () => {
+      sloganBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(sloganBtn?.textContent).toBe("FUEL THE VAULT");
+
+    await clickAria("Back to dashboard");
 
     await click("Withdraw");
-    await input(
-      'input[placeholder="Recipient Solana address..."]',
-      fixtures.mintA,
-    );
-    await input('input[placeholder="Amount (e.g. 0.1)"]', "0.5");
-    await click("Build Transfer");
+    expect(container.textContent).toContain("Network Fee");
+    expect(container.textContent).not.toContain("Velti Fee");
+    expect(container.textContent).not.toContain("Velti Protocol Fee");
 
-    await click("Deposit");
+    await input("#velti-send-recipient", fixtures.mintA);
+    await input("#velti-send-amount", "0.5");
+    await click("Send 0.5 SOL");
+
+    // Navigate back while build is in flight -> stale build MUST be discarded
+    await clickAria("Back to dashboard");
     await act(async () =>
       resolveBuild({
         requestId: "stale-transfer",
@@ -373,7 +493,7 @@ describe("minimal SOL vault popup security", () => {
     ).toBe(false);
   });
 
-  it("controls active terminal HUD session, saves auto-lock duration, and shows update banner", async () => {
+  it("saves auto-lock, odometer tempo, sound toggle, and HUD controls in 06 Settings", async () => {
     vi.stubGlobal("chrome", {
       tabs: {
         query: vi.fn(async () => [
@@ -384,9 +504,6 @@ describe("minimal SOL vault popup security", () => {
     const oldHandler = handler;
     let hudActive = false;
     handler = async (message) => {
-      if (message.type === "API_HEALTH") {
-        return { ...fixtures.health, version: "1.2.0" };
-      }
       if (message.type === "GET_WALLET_STATUS") {
         return {
           ...fixtures.status,
@@ -403,32 +520,29 @@ describe("minimal SOL vault popup security", () => {
     };
 
     await render();
-    expect(container.textContent).toContain("Update available: v1.2.0");
-    await click("Dismiss");
-    expect(container.textContent).not.toContain("Update available:");
+    await clickAria("Settings");
+    expect(container.textContent).toContain("Balance Tempo");
+    expect(container.textContent).toContain("Sound Effects");
+    expect(container.textContent).toContain("Side Panel");
 
-    expect(container.textContent).toContain("Axiom · HUD Closed");
-    await click("Open HUD");
-    expect(messages()).toContainEqual({
-      type: "SET_HUD_ACTIVE",
-      active: true,
-      tabId: 42,
-    });
-    expect(container.textContent).toContain("Axiom · HUD Active");
-
-    await click("Hide HUD");
-    expect(messages()).toContainEqual({
-      type: "SET_HUD_ACTIVE",
-      active: false,
-      tabId: 42,
-    });
-
-    await clickContains("Settings, Backup");
-    expect(container.textContent).toContain("Session & Auto-Lock");
+    await click("Cinema");
     await click("30m");
     expect(messages()).toContainEqual({
       type: "SAVE_PREFERENCES",
       preferences: { ...fixtures.preferences, autoLockMinutes: 30 },
     });
+
+    await clickAria("Open HUD");
+    expect(messages()).toContainEqual({
+      type: "SET_HUD_ACTIVE",
+      active: true,
+      tabId: 42,
+    });
+
+    await clickAria("Back to dashboard");
+    const odo = container.querySelector<HTMLButtonElement>(
+      '[data-testid="velti-odometer"]',
+    );
+    expect(odo?.getAttribute("data-tempo")).toBe("cinema");
   });
 });

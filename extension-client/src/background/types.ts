@@ -82,6 +82,7 @@ export interface BackgroundDependencies {
   saveSession?: (session: WorkerSession | null) => Promise<void>;
   scheduleWatchdog?: () => Promise<void> | void;
   clearWatchdog?: () => Promise<void> | void;
+  scheduleConfirmationRetry?: (delayMs: number) => Promise<void> | void;
   getSolPriceUsd?: () => number | undefined;
   now?: () => number;
 }

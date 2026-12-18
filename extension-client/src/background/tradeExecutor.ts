@@ -23,6 +23,7 @@ import {
 } from "../wallet/txPolicy";
 import type { ApiProxy } from "./apiProxy";
 import type { ConfirmationStore } from "./confirmationStore";
+import type { PaperEngine } from "./paperEngine";
 import type { PositionStore } from "./positionStore";
 import type { SessionManager } from "./sessionManager";
 import type { BackgroundState } from "./state";
@@ -36,6 +37,7 @@ export class TradeExecutor {
     private readonly api: ApiProxy,
     private readonly positions: PositionStore,
     private readonly confirmations: ConfirmationStore,
+    private readonly paper?: PaperEngine,
   ) {}
 
   async build(body: BuildTxRequest): Promise<BuildTxResponse> {
@@ -102,6 +104,20 @@ export class TradeExecutor {
           pending.body.mint,
           pending.body.sellPct ?? 0,
         );
+      const fb = pending.build.feeBreakdown;
+      await this.paper?.recordLiveTrade({
+        wallet: pending.body.wallet,
+        mint: pending.body.mint,
+        side: pending.body.side,
+        platform: pending.body.platform,
+        amountSol: pending.body.amountSol,
+        sellPct: pending.body.sellPct,
+        grossVolumeUsd: fb.grossVolumeUsd,
+        appliedTierBps: fb.appliedTierBps,
+        feeUsd: fb.protocolFeeUsd,
+        savedUsd: fb.savedVsPlatformUsd,
+        signature: result.signature,
+      });
       return result;
     });
   }

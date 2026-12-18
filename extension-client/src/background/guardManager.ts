@@ -21,7 +21,8 @@ import {
 } from "../wallet/txPolicy";
 import type { ApiProxy } from "./apiProxy";
 import type { ConfirmationStore } from "./confirmationStore";
-import { WS_WATCHDOG_ALARM_NAME } from "./constants";
+import { CONFIRM_RETRY_ALARM_NAME, WS_WATCHDOG_ALARM_NAME } from "./constants";
+import type { PaperEngine } from "./paperEngine";
 import type { PositionStore } from "./positionStore";
 import type { SessionManager } from "./sessionManager";
 import type { BackgroundState } from "./state";
@@ -38,6 +39,7 @@ export class GuardManager {
     private readonly api: ApiProxy,
     private readonly confirmations: ConfirmationStore,
     private readonly trades: TradeExecutor,
+    private readonly paper?: PaperEngine,
   ) {}
 
   async onAlarm(name: string): Promise<void> {
@@ -67,12 +69,17 @@ export class GuardManager {
         }
       }
       await this.confirmations.retryConfirmations();
+    } else if (name === CONFIRM_RETRY_ALARM_NAME) {
+      await this.confirmations.retryConfirmations();
     }
   }
 
   private async prepareArmedExit(
     event: GuardPrepareArmedExitEvent,
   ): Promise<void> {
+    await this.paper?.ensureHydrated();
+    if (this.paper?.isEnabled() || this.state.paperGuardMints.has(event.mint))
+      return;
     const position = this.state.positions.get(event.mint);
     const keypair = this.session.requireWallet(event.wallet);
     const generation = this.state.generation;
@@ -250,6 +257,38 @@ export class GuardManager {
       const generation = this.state.generation;
       let result: SignedTxResult;
       const sellPct = event.type === "FIRE_ARMED_EXIT" ? 100 : event.sellPct;
+      if (this.paper) {
+        await this.paper.ensureHydrated();
+      }
+      const paperEnabled = Boolean(this.paper?.isEnabled());
+      const paperOriginated = this.state.paperGuardMints.has(event.mint);
+      if (paperEnabled || paperOriginated) {
+        if (paperEnabled && this.paper?.hasPosition(event.mint)) {
+          const paperRes = await this.paper.executeTrade({
+            mint: event.mint,
+            side: "sell",
+            platform: event.platform,
+            sellPct,
+            slippageBps: position.emergencySlippageBps ?? 1500,
+            priorityFeeLamports: position.priorityFeeLamports ?? 0,
+            jitoTipLamports: position.jitoTipLamports ?? 0,
+            priceUsd: event.currentPriceUsd,
+          });
+          await this.positions.afterSell(event.mint, sellPct, event.reason);
+          return {
+            signature: paperRes.signature,
+            signedTxBase64: "",
+            mode: "mock",
+          };
+        }
+        // Paper mode or paper-originated guard MUST NEVER fall through to real on-chain signing.
+        await this.positions.removePosition(event.mint);
+        throw new Error(
+          paperEnabled
+            ? "Paper mode active — no paper position to exit"
+            : "Paper guard ignored in live mode",
+        );
+      }
       if (event.type === "FIRE_ARMED_EXIT") {
         if (
           armed &&
@@ -286,17 +325,47 @@ export class GuardManager {
             this.state.now() - timestamp >= 90_000
           )
             throw new Error("Expired auto-exit transaction");
+          const maxProtocol = BigInt(
+            preferences.maxSellProtocolFeeLamports ??
+              DEFAULT_MAX_SELL_PROTOCOL_FEE_LAMPORTS,
+          );
+          const tipLamports = BigInt(tip);
+          let approvedProtocol = maxProtocol;
+          let approvedTip = tipLamports;
+          const protocolFeeRecipients = new Set<string>([
+            VELTI_TREASURY_WALLET,
+          ]);
+          if (event.feeBreakdown !== undefined) {
+            if (!isFeeBreakdown(event.feeBreakdown))
+              throw new Error("Invalid auto-exit fee breakdown");
+            const f = event.feeBreakdown;
+            if (
+              f.appliedTierBps > MAX_PROTOCOL_TIER_BPS ||
+              BigInt(f.protocolFeeLamports) > maxProtocol ||
+              BigInt(f.jitoTipLamports) > tipLamports
+            )
+              throw new Error("Auto-exit fees exceed approved limits");
+            approvedProtocol = BigInt(f.protocolFeeLamports);
+            approvedTip = BigInt(f.jitoTipLamports);
+            if (
+              f.referrerWallet &&
+              BigInt(f.referrerFeeLamports) > 0n &&
+              BigInt(f.referrerFeeLamports) <= approvedProtocol
+            )
+              protocolFeeRecipients.add(f.referrerWallet);
+          }
           const tx = validateVersionedTxPolicy({
             unsignedTxBase64: event.unsignedTxBase64,
             expectedFeePayer: event.wallet,
-            maxSolOutflowLamports:
-              BigInt(
-                preferences.maxSellProtocolFeeLamports ??
-                  DEFAULT_MAX_SELL_PROTOCOL_FEE_LAMPORTS,
-              ) +
-              BigInt(tip) +
-              priority,
+            maxSolOutflowLamports: approvedProtocol + approvedTip + priority,
             maxPriorityFeeLamports: priority,
+            maxProtocolFeeLamports: approvedProtocol,
+            maxJitoTipLamports: approvedTip,
+            maxSwapFundingLamports: 0n,
+            protocolFeeRecipients,
+            jitoTipRecipients: JITO_TIP_ACCOUNTS,
+            allowedSwapFundingDestinations: new Set<string>([event.wallet]),
+            requireKnownSystemDestinations: true,
           });
           if (tx.message.recentBlockhash !== event.recentBlockhash)
             throw new Error("Auto-exit blockhash mismatch");
@@ -341,6 +410,17 @@ export class GuardManager {
       }
       this.session.assertSession(generation, keypair);
       await this.positions.afterSell(event.mint, sellPct, event.reason);
+      void this.paper
+        ?.recordLiveTrade({
+          wallet: event.wallet,
+          mint: event.mint,
+          side: "sell",
+          platform: event.platform,
+          sellPct,
+          priceUsd: event.currentPriceUsd,
+          signature: result.signature,
+        })
+        .catch(() => undefined);
       return result;
     });
   }

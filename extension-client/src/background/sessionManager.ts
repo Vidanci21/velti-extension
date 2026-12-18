@@ -47,18 +47,19 @@ export class SessionManager {
   }
 
   persistSession(): Promise<void> {
-    const session: WorkerSession | null =
-      this.state.keypair && this.state.unlockedAt !== null
-        ? {
-            secretKeyBase64: Buffer.from(this.state.keypair.secretKey).toString(
-              "base64",
-            ),
-            unlockedAt: this.state.unlockedAt,
-            lastActivityAt: this.state.lastActivityAt,
-            activeHudTabId: this.state.activeHudTabId,
-            autoLockMinutes: this.state.autoLockMinutes,
-          }
-        : null;
+    let session: WorkerSession | null = null;
+    if (this.state.keypair && this.state.unlockedAt !== null) {
+      const secretBuf = Buffer.from(this.state.keypair.secretKey);
+      const secretKeyBase64 = secretBuf.toString("base64");
+      secretBuf.fill(0);
+      session = {
+        secretKeyBase64,
+        unlockedAt: this.state.unlockedAt,
+        lastActivityAt: this.state.lastActivityAt,
+        activeHudTabId: this.state.activeHudTabId,
+        autoLockMinutes: this.state.autoLockMinutes,
+      };
+    }
     this.state.sessionPersistence = this.state.sessionPersistence
       .catch(() => undefined)
       .then(() => this.deps.saveSession?.(session));

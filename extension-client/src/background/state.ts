@@ -61,6 +61,7 @@ export class BackgroundState {
   modeKnown = false;
   readonly pendingBuilds = new Map<string, PendingBuild>();
   readonly positions = new Map<string, GuardSubscribeMessage>();
+  readonly paperGuardMints = new Set<string>();
   readonly alerts: GuardServerEvent[] = [];
   readonly executedAlerts = new Set<string>();
   guard!: GuardTransport;

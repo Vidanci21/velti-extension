@@ -99,8 +99,12 @@ function main() {
   const zipName = `velti-extension-v${version}.zip`;
   const zipPath = join(extensionDir, zipName);
 
-  console.log("[packageZip] Cleaning dist/ and running TLS production build...");
-  rmSync(distDir, { recursive: true, force: true });
+  console.log("[packageZip] Running TLS production build in-place (preserving dist/ folder for Chrome Reload)...");
+  if (existsSync(distDir)) {
+    for (const entry of readdirSync(distDir)) {
+      rmSync(join(distDir, entry), { recursive: true, force: true });
+    }
+  }
   execFileSync("npm", ["run", "build"], {
     cwd: extensionDir,
     stdio: "inherit",

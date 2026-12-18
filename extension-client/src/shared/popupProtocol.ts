@@ -1,6 +1,7 @@
 import type {
   BuildSolanaTransferRequest,
   RegisterUserRequest,
+  TradingPlatform,
 } from "../../../shared-contracts/api-types";
 import type {
   HudRuntimeBroadcast,
@@ -30,9 +31,39 @@ export interface SignedSolanaTransferResult {
   readonly mode: "mock" | "live";
 }
 
+export const TRADE_HISTORY_STORAGE_KEY = "velti_trade_history_v1";
+
+export interface TradeHistoryEntry {
+  readonly id: string;
+  readonly mode: "paper" | "live";
+  readonly side: "buy" | "sell";
+  readonly mint: string;
+  readonly symbol: string;
+  readonly platform: TradingPlatform;
+  readonly amountSol: number;
+  readonly tokens: number;
+  readonly priceUsd: number;
+  readonly volumeUsd: number;
+  readonly feeUsd: number;
+  readonly savedUsd: number;
+  readonly tierBps: number;
+  readonly pnlSol?: number;
+  readonly pnlPct?: number;
+  readonly signature: string;
+  readonly timestamp: number;
+}
+
 export type PopupOnlyRequest =
   | {
-      type: "LOCK_WALLET" | "DELETE_WALLET" | "API_HEALTH";
+      type:
+        | "LOCK_WALLET"
+        | "DELETE_WALLET"
+        | "API_HEALTH"
+        | "GET_TRADE_HISTORY";
+    }
+  | {
+      type: "CLEAR_TRADE_HISTORY";
+      mode?: "paper" | "live";
     }
   | {
       type:

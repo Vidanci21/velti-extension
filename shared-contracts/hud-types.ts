@@ -1,5 +1,5 @@
 /**
- * Axiom Guard v2 — HUD & WebSocket /ws/guard Type Contracts
+ * Velti v2 — HUD & WebSocket /ws/guard Type Contracts
  * Type-only imports from ./constants.js — zero runtime footprint.
  */
 
@@ -230,6 +230,7 @@ export interface GuardAutoExitEvent {
   readonly sellPct: number;
   readonly unsignedTxBase64: string;
   readonly recentBlockhash: string;
+  readonly feeBreakdown?: FeeBreakdown;
   readonly timestamp: string;
 }
 

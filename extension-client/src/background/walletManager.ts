@@ -13,6 +13,7 @@ import {
   zeroizeKeypair,
 } from "../wallet/crypto";
 import type { ConfirmationStore } from "./confirmationStore";
+import type { PaperEngine } from "./paperEngine";
 import type { PositionStore } from "./positionStore";
 import type { SessionManager } from "./sessionManager";
 import type { BackgroundState } from "./state";
@@ -25,6 +26,7 @@ export class WalletManager {
     private readonly session: SessionManager,
     private readonly positions: PositionStore,
     private readonly confirmations: ConfirmationStore,
+    private readonly paper?: PaperEngine,
   ) {}
 
   async getWalletStatus(sender: RequestSender): Promise<unknown> {
@@ -59,6 +61,7 @@ export class WalletManager {
   async deleteWallet(): Promise<void> {
     this.session.lock();
     this.state.positions.clear();
+    this.state.paperGuardMints.clear();
     this.state.sessionWallet = undefined;
     this.state.pendingConfirmations.clear();
     await this.state.walletDone;
@@ -66,6 +69,7 @@ export class WalletManager {
     await this.state.guard.clearSubscriptions?.();
     await this.positions.savePositions();
     await this.confirmations.persistConfirmations();
+    await this.paper?.clearLiveWalletState();
     return undefined;
   }
 

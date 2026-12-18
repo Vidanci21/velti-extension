@@ -10,18 +10,16 @@ import {
   clampHudWidth,
   DEFAULT_HUD_LAYOUT,
   DEFAULT_HUD_SETTINGS,
-  type HudGasTier,
   type HudLayoutState,
-  type HudPriorityFee,
   type HudTradeSettings,
 } from "../shared/hudConfig";
 import type {
   GuardExecution,
   HudTokenPosition,
+  PaperStateSnapshot,
   WalletStatusData,
 } from "../shared/hudProtocol";
 import { HUD_STYLES } from "./hudStyles";
-import type { TacticalLevelPatch } from "./tacticalRail";
 
 export type ExitAlertEvent = GuardAutoExitEvent | GuardFireArmedExitEvent;
 export interface HudToast {
@@ -30,8 +28,8 @@ export interface HudToast {
   readonly d: string;
 }
 export interface HudModel {
-  pl: TradingPlatform;
-  lb: string;
+  pl?: TradingPlatform;
+  lb?: string;
   m: string | null;
   col: boolean;
   vis: boolean;
@@ -62,6 +60,8 @@ export interface HudModel {
   cfg: HudTradeSettings;
   lay: HudLayoutState;
   solPriceUsd?: number;
+  lpx?: number;
+  pp?: PaperStateSnapshot | null;
 }
 export interface HudActions {
   col(v: boolean): void;
@@ -71,46 +71,34 @@ export interface HudActions {
   rf?(): void;
   trd(side: "buy" | "sell", v: number): void;
   ar?(): void;
-  tr?(): void;
-  lv?(p: TacticalLevelPatch): void;
-  sim?(): void;
   dto(): void;
   saveCfg?(next: HudTradeSettings): void;
   saveLay?(next: HudLayoutState): void;
+  findChart?(): HTMLElement | null;
 }
 export interface HudViewHandle {
   render(s: HudModel): void;
+  patchLive?(s: HudModel): void;
   applyLayout?(lay: HudLayoutState): void;
   destroy(): void;
 }
 
 const M = Math,
+  A = M.abs,
   R = M.round,
   F = Number.isFinite,
   NS = "http://www.w3.org/2000/svg",
-  TB = "velti-trade-btn",
-  PB = "velti-primary-btn",
-  SB = "velti-secondary-btn",
   SLIPS = [1, 2.5, 5, 10] as const,
-  PRIOS: readonly HudPriorityFee[] = ["fast", "turbo", "ultra"],
-  GASES: readonly HudGasTier[] = ["low", "fast", "max"],
   IC: Record<string, readonly [string, string?, 1?]> = {
-    gr: [
-      "M1 1h2v2H1zm4 0h2v2H5zM1 6h2v2H1zm4 0h2v2H5zM1 11h2v2H1zm4 0h2v2H5z",
-      "0 0 8 14",
-      1,
-    ],
+    gr: ["M2 2h0m4 0h0M2 7h0m4 0h0M2 12h0m4 0h0", "0 0 8 14"],
     pi: ["M10 2l4 4-3 3 .5 2.5L9 10 5 14l4-4-2.5-2.5L9 7z"],
     cp: ["M5.5 5.5h7v8h-7zM3.5 10.5h-1v-8h7v1"],
-    ck: ["M3 8.5l3 3 7-7"],
     ge: [
-      "M10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0-10v2m0 10v2M3 10h2m10 0h2M5 5l1.5 1.5m7 7L15 15M15 5l-1.5 1.5m-7 7L5 15",
-      "0 0 20 20",
+      "M8 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6M8 1v2m0 10v2M1 8h2m10 0h2M3 3l1.5 1.5m7 7L13 13m0-10-1.5 1.5m-7 7L3 13",
     ],
     pe: ["M11.5 2l2.5 2.5-8 8-3 1 1-3zM9.5 4l2.5 2.5"],
     x: ["M4 4l8 8M12 4l-8 8"],
     bk: ["M12.5 8h-9m4-4L3.5 8l4 4"],
-    cv: ["M3 4.5L6 7.5l3-3", "0 0 12 12"],
     so: [
       "M4 14.5h15.5l-2.5 3H1.5zM1.5 8.5H17l2.5 3H4zM4 2.5h15.5l-2.5 3H1.5z",
       "0 0 24 20",
@@ -133,15 +121,14 @@ const dc = document,
     const n = dc.createElement(t);
     if (c) n.className = c;
     if (a) sa(n, a);
-    if (k !== undefined)
-      for (const x of Array.isArray(k) ? k : [k]) if (x) n.append(x);
+    for (const x of Array.isArray(k) ? k : [k]) x && n.append(x);
     return n;
   },
   d = (c?: string, k?: C | readonly C[], a?: Record<string, string>) =>
     h("div", c, k, a),
   sp = (t: string, c?: string) => h("span", c, t),
   ip = (a: Record<string, string>, c?: string) =>
-    h("input", c, undefined, { type: "text", inputmode: "decimal", ...a }),
+    h("input", c, "", { type: "text", inputmode: "decimal", ...a }),
   bt = (
     c: string,
     k: C | readonly C[],
@@ -149,42 +136,24 @@ const dc = document,
     al?: string,
     dis?: boolean,
     a?: Record<string, string>,
-  ) => {
-    const b = h("button", c, k, al ? { ...a, "aria-label": al } : a);
-    b.type = "button";
-    if (dis) b.disabled = true;
-    b.onclick = fn;
-    return b;
-  },
+  ) =>
+    Object.assign(h("button", c, k, al ? { ...a, "aria-label": al } : a), {
+      type: "button",
+      disabled: !!dis,
+      onclick: fn,
+    }),
   ns = (t: string) => dc.createElementNS(NS, t),
-  ic = (k: keyof typeof IC, w = 15, ht = w, col?: string) => {
+  ic = (k: keyof typeof IC, w = 15, ht = w) => {
     const [p, vb = "0 0 16 16", fl] = IC[k]!,
       s = ns("svg"),
       e = ns("path");
-    sa(s, {
-      viewBox: vb,
-      width: `${w}`,
-      height: `${ht}`,
-      "aria-hidden": "true",
-    });
-    if (col) s.style.color = col;
-    sa(
-      e,
-      fl
-        ? { d: p, fill: "currentColor" }
-        : {
-            d: p,
-            fill: "none",
-            stroke: "currentColor",
-            "stroke-width": "1.8",
-            "stroke-linecap": "round",
-            "stroke-linejoin": "round",
-          },
-    );
-    s.appendChild(e);
+    sa(s, { viewBox: vb, width: `${w}`, height: `${ht}` });
+    sa(e, fl ? { d: p, fill: "currentColor" } : { d: p });
+    s.append(e);
     return s;
   },
   fx = (v: number, n = 2) => v.toFixed(n),
+  fS = (v: number, a = A(v)) => fx(v, a && a < 0.1 ? 4 : a && a < 1 ? 3 : 2),
   cap = (s: string) => s[0]!.toUpperCase() + s.slice(1),
   fn0 = (v: number) => (Number.isInteger(v) ? `${v}` : `${+v.toFixed(4)}`),
   ft = (v: number) =>
@@ -194,65 +163,159 @@ const dc = document,
         ? `${fx(v / 1e3, 1)}K`
         : fx(v, v >= 100 ? 0 : 2);
 
-export const usd = (v: number) =>
+const usd = (v: number) =>
   !F(v) || v <= 0
     ? "$0.00"
     : v >= 1
-      ? `$${v >= 1e6 ? `${fx(v / 1e6)}M` : v >= 1e3 ? `${fx(v / 1e3)}K` : fx(v)}`
+      ? `$${v >= 1e3 ? ft(v) : fx(v)}`
       : `$${v.toPrecision(3)}`;
 
-export const dragEv = (
+const onEv = (
   on: boolean,
-  mv: (e: PointerEvent) => void,
-  up: () => void,
-) => {
-  const f = on ? addEventListener : removeEventListener;
-  f("pointermove", mv);
-  f("pointerup", up);
-  f("pointercancel", up);
-  f("blur", up);
-};
+  list: readonly (readonly [string, EventListener, boolean?])[],
+) =>
+  list.map(([ev, fn, cap]) =>
+    (on ? addEventListener : removeEventListener)(ev, fn, cap),
+  );
 
 export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
-  try {
-    const s0 = new CSSStyleSheet();
-    s0.replaceSync(HUD_STYLES);
-    sr.adoptedStyleSheets = [s0];
-  } catch {
-    sr.appendChild(h("style", undefined, HUD_STYLES));
-  }
-
   const wrap = d("w"),
-    st0 = wrap.style;
-  sr.appendChild(wrap);
+    st0 = wrap.style,
+    ov = d("ov"),
+    ovS = ov.style,
+    ovLn = d("ovl"),
+    ovPg = sp("", "ovp");
+  ov.append(ovLn, ovPg);
+  sr.append(h("style", "", HUD_STYLES), ov, wrap);
 
   let md: "m" | "s" | "p" = "m",
     lay: HudLayoutState = { ...DEFAULT_HUD_LAYOUT },
-    x = 9e3,
-    y = 9e3,
-    hp = false,
-    cpOk = false,
-    cpT: ReturnType<typeof setTimeout> | undefined,
+    x = -1,
+    y = -1,
     dg: [number, number, number, number, number, boolean] | null = null,
     rz: [number, number] | null = null,
     raf = 0,
     last: HudModel | null = null,
     pend: HudModel | null = null,
-    pf: "b" | "s" | null = null,
     cD: HudTradeSettings = { ...DEFAULT_HUD_SETTINGS },
     cS = "",
     cE: string | null = null,
     bD: string[] = [],
     sD: string[] = [],
-    pE: string | null = null;
+    pE: string | null = null,
+    liveEls: readonly HTMLElement[] | null = null,
+    axM: string | null = null,
+    ax:
+      | readonly [
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+          HTMLIFrameElement | null,
+        ]
+      | null = null;
+
+  const qFr = () => dc.querySelectorAll("iframe"),
+    grI = () => h("span", "gr", ic("gr", 8, 14)),
+    dt = () => h("span", "dt"),
+    pingAx = () => {
+      try {
+        const m = { __agAxReq: 1 };
+        postMessage(m, "*");
+        for (const f of qFr()) f.contentWindow?.postMessage(m, "*");
+      } catch {}
+    },
+    onAx = (ev: MessageEvent) => {
+      const d0 = ev.data as { __agAx?: unknown; f?: number[] } | null,
+        f = d0?.f;
+      if (d0?.__agAx !== 1 || f?.length !== 6 || !f.every(F) || !(f[5]! > 0))
+        return;
+      const src = ev.source,
+        fr =
+          src && src !== window
+            ? [...qFr()].find((i) => i.contentWindow === src)
+            : null;
+      if (fr === undefined) return;
+      ax = [...(f as [number, number, number, number, number, number]), fr];
+      last && upd(last, null);
+    };
+
+  const symOf = (s: HudModel) => s.an?.symbol?.trim() || "TOKEN",
+    upd = (s: HudModel, els: readonly HTMLElement[] | null) => {
+      const { an, tk, pos, ep, bs, pp } = s,
+        px = s.lpx || tk?.priceUsd || an?.priceUsd || 0,
+        solB = pos?.sol ?? (pp?.enabled ? pp.solBalance : 0),
+        solP = s.solPriceUsd || 0,
+        tokQ = pos?.token ?? 0,
+        tokU = tokQ > 0 && px > 0 ? tokQ * px : (pos?.tokenUsd ?? 0),
+        tokS = solP > 0 && tokU > 0 ? tokU / solP : 0,
+        dPct = ep && px > 0 ? (px / ep - 1) * 100 : (tk?.pnlPct ?? 0),
+        hasP = tokQ > 0 || bs > 0,
+        inv = M.max(bs, 0),
+        cur = tokS > 0 ? tokS : M.max(0, inv * (1 + dPct / 100)),
+        net = hasP ? cur - inv : 0,
+        pPct = hasP && inv > 0 ? (net / inv) * 100 : hasP ? dPct : 0,
+        sym = symOf(s),
+        flat = !hasP || (A(net) < 1e-6 && A(pPct) < 0.05),
+        up = net >= 0,
+        sgn = (v: number) => `${v >= 0 ? "+" : ""}${fx(v, 1)}%`;
+      if (els) {
+        [
+          usd(px),
+          sgn(dPct),
+          tokQ > 0
+            ? `${ft(tokQ)} ${sym} (${usd(tokU)})${tokS > 0 ? ` · ≈ ${fS(tokS)} SOL` : ""}`
+            : `0 ${sym}`,
+          `${fS(cur)} SOL`,
+          flat ? "0.00 SOL " : `${up ? "▲ +" : "▼ -"}${fS(A(net))} SOL `,
+          flat ? "(0.0%)" : `(${sgn(pPct)})`,
+        ].map((t, i) => (els[i]!.textContent = t));
+        els[4]!.className = flat ? "fl" : up ? "up" : "dn";
+      }
+      const r =
+        s.vis && !lay.minimized && hasP && ep && ep > 0 && ax
+          ? cb.findChart?.()?.getBoundingClientRect()
+          : 0;
+      ovS.display = "none";
+      if (r && r.width >= 150 && r.height >= 120) {
+        const [a0, a1, a2, a3, a4, a5, af] = ax!,
+          sup =
+            an?.marketCapUsd && an.priceUsd ? an.marketCapUsd / an.priceUsd : 0,
+          lg = (v: number) => A(M.log(v / a5)),
+          dP = lg(ep!),
+          dM = sup ? lg(ep! * sup) : 99,
+          ml = dM < dP && dM < 3.5 ? sup : dP < 3.5 ? 1 : 0,
+          val = ep! * ml,
+          eY = ml
+            ? (af ? af.getBoundingClientRect().top : 0) +
+              a3 -
+              r.top +
+              a0 +
+              a1 * (a2 ? M.log(val) : val)
+            : -99;
+        if (ml && F(eY) && eY >= -4 && eY <= r.height + 4) {
+          const col = flat ? "#9ca3af" : up ? "#ff4d00" : "#ef3b50",
+            px0 = (n: number) => `${R(n)}px`,
+            ys = `top:${px0(eY)};`;
+          ovS.cssText = `display:block;top:${px0(r.top)};left:${px0(r.left)};width:${px0(r.width)};height:${px0(r.height)}`;
+          ovLn.style.cssText = `${ys}border-top-color:${col}`;
+          ovPg.style.cssText = `${ys}background:${col};right:${a4 <= 180 ? R(a4) + 6 : 8}px`;
+          ovPg.textContent = `ENTRY ${usd(val)} · ${sgn(pPct)}`;
+        }
+      }
+      return [solB, hasP, inv] as const;
+    };
 
   const cl = (v: number, mx: number) => M.min(M.max(8, mx), M.max(8, v)),
     pos = () => {
       const iw = innerWidth || 1280,
         ih = innerHeight || 720,
-        w = lay.minimized ? wrap.offsetWidth || 180 : clampHudWidth(lay.width),
-        ht = wrap.offsetHeight || (lay.minimized ? 36 : 330);
-      if (!hp) {
+        mn = lay.minimized,
+        w = mn ? wrap.offsetWidth || 180 : lay.width,
+        ht = wrap.offsetHeight || (mn ? 36 : 330);
+      if (x < 0) {
         x = iw - w - 16;
         y = M.max(16, ih - ht - 24);
       }
@@ -265,9 +328,9 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
       if (last) last = { ...last, lay };
       cb.saveLay?.(lay);
     },
-    min = (v: boolean) => {
-      svL({ minimized: v });
-      cb.col(v);
+    unm = () => {
+      svL({ minimized: false });
+      cb.col(false);
     },
     onMv = (e: PointerEvent) => {
       if (!rz && !dg) return;
@@ -276,7 +339,7 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
         const nw = clampHudWidth(rz[1] + e.clientX - rz[0]);
         if (nw !== lay.width) {
           lay = { ...lay, width: nw };
-          const c = wrap.querySelector<HTMLElement>(".velti-hud");
+          const c = wrap.firstElementChild as HTMLElement | null;
           if (c) {
             c.style.width = `${nw}px`;
             c.classList.toggle("nw", nw <= 375);
@@ -288,7 +351,6 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
       const dx = e.clientX - dg![0],
         dy = e.clientY - dg![1];
       if (dx * dx + dy * dy > 16) dg![4] = 1;
-      hp = true;
       x = dg![2] + dx;
       y = dg![3] + dy;
       raf ||= requestAnimationFrame(() => {
@@ -296,43 +358,51 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
         pos();
       });
     },
+    dEv = (on: boolean) =>
+      onEv(on, [
+        ["pointermove", onMv as EventListener],
+        ["pointerup", onUp],
+        ["pointercancel", onUp],
+        ["blur", onUp],
+      ]),
     onUp = () => {
       const wasC = dg && !dg[4] && dg[5];
       if (!rz && !dg) return;
-      const w0 = lay.width;
       rz = dg = null;
       wrap.className = "w";
-      dragEv(false, onMv, onUp);
+      dEv(false);
       pos();
-      svL({ x: R(x), y: R(y), width: w0 });
-      if (pend) {
-        const p = pend;
-        pend = null;
-        draw(p);
-      }
-      if (wasC) min(false);
+      svL({ x: R(x), y: R(y), width: lay.width });
+      pend && draw(pend);
+      wasC && unm();
     },
-    capP = (e: HTMLElement, id: number) => {
-      try {
-        e.setPointerCapture(id);
-      } catch {}
-    },
-    bindD = (el: HTMLElement, isC = false) => {
+    bindP = (
+      el: HTMLElement,
+      fn: (e: PointerEvent) => boolean,
+      cls: string,
+    ) => {
       el.onpointerdown = (e) => {
-        if (
-          lay.pinned ||
-          e.button ||
-          (e.target as HTMLElement | null)?.closest("button,input")
-        )
-          return;
+        if (lay.pinned || e.button || !fn(e)) return;
         e.preventDefault();
-        dg = [e.clientX, e.clientY, x, y, 0, isC];
-        wrap.className = "w dg";
-        capP(el, e.pointerId);
-        dragEv(true, onMv, onUp);
+        wrap.className = cls;
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {}
+        dEv(true);
       };
     },
-    go = (m: "m" | "s" | "p", s: HudModel, f?: "b" | "s") => {
+    bindD = (el: HTMLElement, isC = false) =>
+      bindP(
+        el,
+        (e) => {
+          if ((e.target as HTMLElement | null)?.closest("button,input"))
+            return false;
+          dg = [e.clientX, e.clientY, x, y, 0, isC];
+          return true;
+        },
+        "w dg",
+      ),
+    go = (m: "m" | "s" | "p", s: HudModel) => {
       if (m === "s") {
         cD = { ...s.cfg };
         cS = SLIPS.includes(s.cfg.slippagePct as 1 | 2.5 | 5 | 10)
@@ -343,94 +413,89 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
         bD = s.cfg.buyPresets.map(fn0);
         sD = s.cfg.sellPresets.map(fn0);
         pE = null;
-        pf = f ?? "b";
       }
       md = m;
-      draw(s);
+      draw(s, true);
     },
     wChip = (s: HudModel) => {
-      const pk = s.ws.publicKey;
+      const { publicKey: pk, unlocked, exists } = s.ws;
       return bt(
         "wc",
         [
           sp(
-            cpOk
-              ? "Copied"
-              : s.ws.unlocked && pk
-                ? pk.length <= 11
-                  ? pk
-                  : `${pk.slice(0, 4)}...${pk.slice(-4)}`
-                : s.ws.exists
-                  ? "Locked"
-                  : "No Wallet",
+            unlocked && pk
+              ? `${pk.slice(0, 4)}...${pk.slice(-4)}`
+              : exists
+                ? "Locked"
+                : "No Wallet",
           ),
-          ic(cpOk ? "ck" : "cp", 13),
+          ic("cp", 13),
         ],
-        () => {
-          if (!pk) return;
-          (cb.cpW ?? cb.cp)();
-          cpOk = true;
-          clearTimeout(cpT);
-          if (last) draw(last);
-          cpT = setTimeout(() => {
-            cpOk = false;
-            if (last) draw(last);
-          }, 1400);
-        },
-        "Copy wallet address",
+        () => pk && cb.cp(),
+        "Copy wallet",
         !pk,
       );
     },
     hdr = (l: readonly C[], r: readonly C[]) => {
       const e = d(`h${lay.pinned ? " p" : ""}`, [
-        d("f", [h("span", "gr", ic("gr", 8, 14)), ...l]),
+        d("f", [grI(), ...l]),
         d("f", r),
       ]);
       bindD(e);
       return e;
     };
 
-  const draw = (s: HudModel) => {
+  const draw = (s: HudModel, force = false) => {
+    if (s.m !== axM) {
+      axM = s.m;
+      ax = null;
+      pingAx();
+    }
     last = s;
-    if ((dg || rz) && s.vis && !s.ex) {
+    if ((dg || rz || (!force && md !== "m")) && s.vis && !s.ex) {
       pend = s;
+      if (md !== "m") upd(s, null);
       return;
     }
     pend = null;
+    liveEls = null;
     st0.display = s.vis ? "block" : "none";
-    if (!s.vis) return wrap.replaceChildren();
+    if (!s.vis) {
+      ovS.display = "none";
+      return wrap.replaceChildren();
+    }
 
     lay = {
       ...s.lay,
       width: clampHudWidth(s.lay.width),
       minimized: s.col || s.lay.minimized,
     };
-    if (!hp && lay.x !== null && lay.y !== null) {
+    if (x < 0 && lay.x !== null && lay.y !== null) {
       x = lay.x;
       y = lay.y;
-      hp = true;
     }
 
-    const cfg = s.cfg,
-      pin = lay.pinned,
-      sym = s.an?.symbol ?? "TOKEN",
-      px = s.tk?.priceUsd ?? s.an?.priceUsd ?? 0;
+    const { cfg, pp, by, to, ex } = s,
+      { pinned: pin, minimized: mn, width: w } = lay,
+      sym = symOf(s),
+      pm = pp?.enabled ? sp("PAPER", "pm") : null;
 
-    if (lay.minimized) {
+    if (mn) {
       const cp = d(`cp${pin ? " p" : ""}`, [
-        h("span", "gr", ic("gr", 8, 14)),
-        h("span", "dt"),
+        grI(),
+        dt(),
         sp("VELTI HUD", "t"),
+        pm,
         s.m ? sp(sym, "mu") : null,
-        bt("co", "Open", () => min(false), "Open HUD"),
+        bt("co", "Open", unm),
       ]);
       bindD(cp, true);
       wrap.replaceChildren(cp);
+      ovS.display = "none";
       return pos();
     }
 
-    const w = clampHudWidth(lay.width),
-      dis = !s.m || s.by !== null,
+    const dis = !s.m || by !== null,
       kids: C[] = [],
       ib = (
         k: keyof typeof IC,
@@ -439,14 +504,14 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
         on?: boolean,
         sz = 15,
       ) => bt(on ? "ib on" : "ib", ic(k, sz), fn, al),
-      clsB = ib("x", () => min(true), "Close HUD"),
-      bkB = ib("bk", () => go("m", s), "Back to Main HUD"),
+      clsB = ib("x", cb.cls, "Close HUD"),
+      bkB = ib("bk", () => go("m", s), "Back"),
       geB = (on?: boolean) =>
         ib("ge", () => go(on ? "m" : "s", s), "HUD Settings", on, 16),
       peB = (on?: boolean) =>
-        ib("pe", () => go(on ? "m" : "p", s, "b"), "Edit Presets", on),
+        ib("pe", () => go(on ? "m" : "p", s), "Presets", on),
       ftB = (l1: string, f1: () => void, l2: string, f2: () => void) =>
-        d("ft g2", [bt(SB, l1, f1), bt(PB, l2, f2)]),
+        d("ft g2", [bt("bs", l1, f1), bt("bp", l2, f2)]),
       sw = (l: string, on: boolean, fn: () => void, al = l, c = "tc") =>
         d(c, [
           sp(l, "tl"),
@@ -456,88 +521,78 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
           }),
         ]);
 
-    if (s.ex) {
-      const es =
-        s.xe?.status === "signed"
-          ? "Signed"
-          : s.xe?.status === "locked"
-            ? "Locked"
-            : "Failed";
+    if (ex) {
       kids.push(
         d("al", [
           sp(
-            `Auto-Exit ${es} (${s.ex.reason} -${fx(M.abs(s.ex.dumpPct), 1)}%)`,
+            `Auto-Exit ${cap(s.xe?.status ?? "failed")} (${ex.reason} -${fx(A(ex.dumpPct), 1)}%)`,
           ),
-          bt("co", "Exit 100%", () => cb.trd("sell", 100), undefined, dis),
+          bt("co", "Exit 100%", () => cb.trd("sell", 100), "", dis),
         ]),
       );
     }
 
     if (md === "s") {
-      const ci = ip(
-        { placeholder: "Custom %", "aria-label": "Custom slippage percent" },
-        `cs${cS ? " on" : ""}`,
-      );
-      ci.value = cS;
-      ci.oninput = () => {
-        cS = ci.value;
-        const n = +cS,
-          ok = F(n) && n >= 0.1 && n <= 99;
-        cE = !cS.trim() || ok ? null : "Slippage 0.1%–99%";
-        if (ok) setC({ slippagePct: R(n * 100) / 100 }, 0);
-        ci.classList.toggle("on", Boolean(cS.trim()) && ok);
-      };
-      const seg = <T extends string>(
+      const st = (p: Partial<HudTradeSettings>) => {
+          cD = { ...cD, ...p };
+          draw(s, true);
+        },
+        sv = (n: HudTradeSettings, b?: number) => {
+          cb.saveCfg?.(n);
+          b ? go("m", { ...s, cfg: n }) : draw({ ...s, cfg: n }, true);
+        },
+        rw = (l: string, k: C, x = "") => d(`rw${x}`, [sp(l, "sn"), k]),
+        seg = <T extends string | number>(
           opts: readonly T[],
-          cur: T,
+          cur: T | null,
           fn: (v: T) => void,
+          fmt: (v: T) => string = (v) => cap(`${v}`),
+          cls = "",
         ) =>
           d(
             "seg",
             opts.map((id) =>
-              bt(`sg${cur === id ? " on" : ""}`, cap(id), () => {
-                fn(id);
-                draw(s);
-              }),
+              bt(`sg${cls}${cur === id ? " on" : ""}`, fmt(id), () => fn(id)),
             ),
           ),
-        rw = (l: string, k: C, x = "") => d(`rw${x}`, [sp(l, "sn"), k]),
-        setC = (p: Partial<HudTradeSettings>, r = 1) => {
-          cD = { ...cD, ...p };
-          if (r) draw(s);
-        };
+        sk = <K extends "priorityFee" | "gas">(
+          k: K,
+          opts: readonly HudTradeSettings[K][],
+        ) => seg(opts, cD[k], (v) => st({ [k]: v })),
+        ci = ip({ placeholder: "Custom %" }, `cs${cS ? " on" : ""}`);
+      ci.value = cS;
+      ci.oninput = () => {
+        const v = ci.value,
+          tr = v.trim(),
+          n = +v,
+          ok = F(n) && n >= 0.1 && n <= 50;
+        cS = v;
+        cE = !tr || ok ? null : "0.1%-50%";
+        if (ok) cD = { ...cD, slippagePct: R(n * 100) / 100 };
+        ci.classList.toggle("on", !!tr && ok);
+      };
       kids.push(
         hdr([bkB, sp("HUD SETTINGS", "t")], [geB(true), clsB]),
         d("sbd", [
           rw(
             "Slippage",
             d("f6", [
-              d(
-                "seg",
-                SLIPS.map((v) =>
-                  bt(
-                    `sg pct${!cS && cD.slippagePct === v ? " on" : ""}`,
-                    `${fn0(v)}%`,
-                    () => {
-                      cS = "";
-                      cE = null;
-                      setC({ slippagePct: v });
-                    },
-                  ),
-                ),
+              seg(
+                SLIPS,
+                cS ? null : cD.slippagePct,
+                (v) => {
+                  cS = "";
+                  cE = null;
+                  st({ slippagePct: v });
+                },
+                (v) => `${fn0(v)}%`,
+                " pct",
               ),
               ci,
             ]),
           ),
-          rw(
-            "Priority Fee",
-            seg(PRIOS, cD.priorityFee, (v) => setC({ priorityFee: v }, 0)),
-          ),
-          rw(
-            "Gas",
-            seg(GASES, cD.gas, (v) => setC({ gas: v }, 0)),
-            " l",
-          ),
+          rw("Priority Fee", sk("priorityFee", ["fast", "turbo", "ultra"])),
+          rw("Gas", sk("gas", ["low", "fast", "max"]), " l"),
         ]),
         d(
           "tg g3",
@@ -547,9 +602,9 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
               ["Auto-Retry", "autoRetry"],
               ["Instant Sell", "instantSell"],
             ] as const
-          ).map(([l, k]) => sw(l, cD[k], () => setC({ [k]: !cD[k] }))),
+          ).map(([l, k]) => sw(l, cD[k], () => st({ [k]: !cD[k] }))),
         ),
-        cE ? d("er", cE) : null,
+        cE && d("er", cE),
         ftB(
           "Reset",
           () => {
@@ -560,65 +615,50 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
             };
             cS = "";
             cE = null;
-            cb.saveCfg?.(cD);
-            draw({ ...s, cfg: cD });
+            sv(cD);
           },
           "Save Settings",
-          () => {
-            if (cE) return draw(s);
-            cb.saveCfg?.(cD);
-            go("m", { ...s, cfg: cD });
-          },
+          () => (cE ? draw(s, true) : sv(cD, 1)),
         ),
       );
     } else if (md === "p") {
-      let fEl: HTMLInputElement | null = null;
-      const sls = (
-        arr: string[],
-        suf: string,
-        lo: number,
-        hi: number,
-        fk: "b" | "s",
-        al: string,
-      ) =>
-        d(
-          "g4",
-          [0, 1, 2, 3].map((i) => {
-            const inp = ip({
-              "aria-label": `${al} ${i + 1} ${suf === "%" ? "percent" : suf}`,
-            });
-            inp.value = arr[i]!;
-            inp.oninput = () => {
-              arr[i] = inp.value;
-              const n = +inp.value;
-              inp.parentElement?.classList.toggle(
-                "bd",
-                !F(n) || n < lo || n > hi,
-              );
-            };
-            if (i === 0 && pf === fk) fEl = inp;
-            return d("sl", [inp, sp(suf, suf === "%" ? "u pct" : "u")]);
-          }),
-        );
+      const rows = [
+        ["Buy", "SOL", "mu", bD, 1e-4, 1e3],
+        ["Sell", "%", "pct", sD, 1, 100],
+      ] as const;
       kids.push(
         hdr(
-          [bkB, sp("EDIT PRESETS", "t"), h("span", "dt")],
+          [bkB, sp("EDIT PRESETS", "t"), dt()],
           [wChip(s), geB(), peB(true), clsB],
         ),
-        d("pb", [
-          d("", [
-            d("sh", [
-              d("f6", [sp("Buy Amounts", "lb"), sp("SOL", "mu")]),
-              sp("Click any slot to edit", "mu"),
-            ]),
-            sls(bD, "SOL", 1e-4, 1e3, "b", "Buy preset"),
-          ]),
-          d("", [
-            d("sh", [d("f6", [sp("Sell Percentages", "lb"), sp("%", "pct")])]),
-            sls(sD, "%", 1, 100, "s", "Sell preset"),
-          ]),
-        ]),
-        pE ? d("er", pE) : null,
+        d(
+          "pb",
+          rows.map(([l, u, uc, arr, lo, hi]) => {
+            const pc = u === "%";
+            return d("", [
+              d("sh", d("f6", [sp(l, "lb"), sp(u, uc)])),
+              d(
+                "g4",
+                [0, 1, 2, 3].map((i) => {
+                  const inp = ip({
+                    "aria-label": `${l} preset ${i + 1} ${pc ? "percent" : u}`,
+                  });
+                  inp.value = arr[i]!;
+                  inp.oninput = () => {
+                    arr[i] = inp.value;
+                    const n = +inp.value;
+                    inp.parentElement?.classList.toggle(
+                      "bd",
+                      !F(n) || n < lo || n > hi,
+                    );
+                  };
+                  return d("sl", [inp, sp(u, pc ? "u pct" : "u")]);
+                }),
+              ),
+            ]);
+          }),
+        ),
+        pE && d("er", pE),
         ftB(
           "Cancel",
           () => {
@@ -627,125 +667,99 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
           },
           "Save Presets",
           () => {
-            const bn = bD.map((v) => +v.trim()),
-              sn = sD.map((v) => +v.trim());
-            pE = bn.some((n) => !F(n) || n <= 0 || n > 1e3)
-              ? "Buy amounts must be > 0"
-              : sn.some((n) => !F(n) || n < 1 || n > 100)
-                ? "Sell % must be between 1% and 100%"
-                : null;
-            if (pE) return draw(s);
+            const [bn, sn] = rows.map(([, , , a, lo, hi]) => {
+              const n = a.map((v) => +v.trim());
+              return n.some((x) => !F(x) || x < lo || x > hi)
+                ? null
+                : (n as unknown as readonly [number, number, number, number]);
+            });
+            pE = !bn ? "Buy > 0" : !sn ? "between 1% and 100%" : null;
+            if (pE) return draw(s, true);
             const nc: HudTradeSettings = {
               ...cfg,
-              buyPresets: [bn[0]!, bn[1]!, bn[2]!, bn[3]!],
-              sellPresets: [sn[0]!, sn[1]!, sn[2]!, sn[3]!],
+              buyPresets: bn!,
+              sellPresets: sn!,
             };
             cb.saveCfg?.(nc);
             go("m", { ...s, cfg: nc });
           },
         ),
       );
-      if (fEl) {
-        const t: HTMLInputElement = fEl;
-        pf = null;
-        queueMicrotask(() => {
-          t.focus();
-          t.setSelectionRange(99, 99);
-        });
-      }
     } else {
-      const solB = s.pos?.sol ?? 0,
-        solP = s.solPriceUsd && s.solPriceUsd > 0 ? s.solPriceUsd : 150,
-        tokQ = s.pos?.token ?? 0,
-        tokU = s.pos?.tokenUsd ?? 0,
-        tokS = tokU > 0 ? tokU / solP : 0,
-        dPct = s.tk?.pnlPct ?? 0,
-        hasP = tokQ > 0 || s.bs > 0,
-        inv = M.max(s.bs, 0),
-        cur =
-          tokS > 0
-            ? tokS
-            : inv > 0 && s.tk
-              ? M.max(0, inv * (1 + s.tk.pnlPct / 100))
-              : inv,
-        net = hasP ? cur - inv : 0,
-        pPct =
-          hasP && inv > 0 ? (net / inv) * 100 : hasP && s.tk ? s.tk.pnlPct : 0,
+      liveEls = [
+        sp("", "px"),
+        sp("", "px pct"),
+        sp(""),
+        d("pv"),
+        sp(""),
+        sp("", "pct"),
+      ];
+      const [pxEl, dpEl, psEl, cuEl, nvEl, npEl] = liveEls,
         on = (b: boolean) => (b ? "On" : "Off"),
         ar = cfg.antiRugEnabled,
-        mlB = (k: C | readonly C[]) =>
-          bt("ml", k, () => go("s", s), "HUD Settings"),
         sec = (
-          c: string,
+          c0: string,
           l: string,
-          fk: "b" | "s",
-          al: string,
           ex: C,
-          srC: C | readonly C[],
+          srL: string,
+          srV: C,
           btns: readonly C[],
           ml: C | readonly C[],
         ) =>
-          d(c, [
+          d(c0, [
             d("sh", [
               d("f6", [
                 sp(l, "lb"),
-                bt("eb", ic("pe", 13), () => go("p", s, fk), al),
+                bt("eb", ic("pe", 13), () => go("p", s), `Edit ${l} Presets`),
                 ex,
               ]),
-              d("sr", srC),
+              d("sr", [srL, h("b", "", srV)]),
             ]),
             d("g4", btns),
-            mlB(ml),
+            bt("ml", ml, () => go("s", s), "HUD Settings"),
           ]);
+      const [solB, hasP, inv] = upd(s, liveEls);
 
       kids.push(
         hdr(
           [
             sp("VELTI HUD", "t"),
+            pm,
             bt(
               `ib${pin ? " po" : ""}`,
               ic("pi", 14),
               () => {
                 svL({ pinned: !pin });
-                draw({ ...s, lay });
+                draw({ ...s, lay }, true);
               },
               "Pin HUD",
               false,
               { "aria-pressed": `${pin}` },
             ),
-            h("span", "dt"),
+            dt(),
           ],
           [wChip(s), geB(), peB(), clsB],
         ),
         d("tr", [
-          d("tp", [
-            d("av", [
-              sym[0]!.toUpperCase(),
-              d("am", ic("so", 7, 6, "#FFFFFF")),
-            ]),
-            sp(sym, "sy"),
-            sp(px > 0 ? usd(px) : "$0.00", "px"),
-            sp(`${dPct >= 0 ? "+" : ""}${fx(dPct, 1)}%`, "px pct"),
-            ic("cv", 11),
-          ]),
-          d("sb", [ic("so", 15, 12, "#FF4D00"), sp(`${fx(solB)} SOL`)]),
+          d("tp", [d("av", sym[0]!.toUpperCase()), sp(sym, "sy"), pxEl, dpEl]),
+          d("sb", [ic("so", 15, 12), sp(`${fS(solB)} SOL`)]),
         ]),
         sec(
           "sc",
           "Buy",
-          "b",
-          "Edit Buy Presets",
-          sp("SOL Preset", "mu"),
-          ["SOL Bal: ", h("b", undefined, fx(solB))],
-          cfg.buyPresets.map((v) =>
-            bt(
-              TB,
-              s.by === `buy-${v}` ? "..." : [sp(fn0(v)), sp("SOL", "u")],
+          sp("SOL", "mu"),
+          "SOL Bal: ",
+          fS(solB),
+          cfg.buyPresets.map((v) => {
+            const t = fn0(v);
+            return bt(
+              "tb",
+              by === `buy-${v}` ? "..." : [sp(t), sp("SOL", "u")],
               () => cb.trd("buy", v),
-              `Buy ${fn0(v)} SOL`,
+              `Buy ${t} SOL`,
               dis,
-            ),
-          ),
+            );
+          }),
           [
             "Slippage: ",
             sp(`${fn0(cfg.slippagePct)}%`, "pct"),
@@ -755,33 +769,24 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
         sec(
           "sc s2",
           "Sell",
-          "s",
-          "Edit Sell Presets",
           null,
-          [
-            "Position: ",
-            ...(tokQ > 0
-              ? [
-                  h("b", undefined, `${ft(tokQ)} ${sym} (${usd(tokU)})`),
-                  " · ",
-                  h("b", undefined, `≈ ${fx(tokS)} SOL`),
-                ]
-              : [h("b", undefined, `0 ${sym}`)]),
-          ],
-          cfg.sellPresets.map((v, i) =>
-            bt(
-              i === 3 ? `${PB} pct` : `${TB} pct`,
-              s.by === `sell-${v}` ? "..." : `${fn0(v)}%`,
+          "Position: ",
+          psEl,
+          cfg.sellPresets.map((v, i) => {
+            const t = fn0(v);
+            return bt(
+              i === 3 ? "bp pct" : "tb pct",
+              by === `sell-${v}` ? "..." : `${t}%`,
               () => cb.trd("sell", v),
-              `Sell ${fn0(v)}%`,
+              `Sell ${t}%`,
               dis,
-            ),
-          ),
-          `Auto-Retry: ${on(cfg.autoRetry)} · ${cfg.instantSell ? "Instant Sell" : "Instant Sell: Off"} · Gas: ${cap(cfg.gas)}`,
+            );
+          }),
+          `Auto-Retry: ${on(cfg.autoRetry)} · Instant Sell: ${on(cfg.instantSell)} · Gas: ${cap(cfg.gas)}`,
         ),
-        s.to
-          ? d(`to${s.to.k === "e" ? " e" : ""}`, [
-              d("", [h("b", undefined, s.to.t), sp(s.to.d)]),
+        to
+          ? d(`to${to.k === "e" ? " e" : ""}`, [
+              d("", [h("b", "", to.t), sp(to.d)]),
               bt("ib", ic("x"), cb.dto, "Dismiss"),
             ])
           : null,
@@ -792,46 +797,34 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
           "Anti-Rug Protection",
           "ar",
         ),
-        d("pw", [
-          d("pn", [
-            d("pc", [d("pk", "INVESTED"), d("pv", `${fx(inv)} SOL`)]),
-            d("pc", [d("pk", "CURRENT"), d("pv", `${fx(cur)} SOL`)]),
-            d("pc", [
-              d("pk", "NET P&L (SOL)"),
-              d(
-                "pv",
-                !hasP || (M.abs(net) < 1e-4 && M.abs(pPct) < 0.05)
-                  ? [sp("0.00 SOL ", "fl"), sp("(0.0%)", "pct")]
-                  : [
-                      sp(
-                        `${net >= 0 ? "▲ +" : "▼ -"}${fx(M.abs(net))} SOL `,
-                        net >= 0 ? "up" : "dn",
-                      ),
-                      sp(
-                        `(${net >= 0 ? "+" : "-"}${fx(M.abs(pPct), 1)}%)`,
-                        "pct",
-                      ),
-                    ],
-              ),
-            ]),
-          ]),
-        ]),
+        d(
+          "pw",
+          d(
+            "pn",
+            (
+              [
+                ["INVESTED", d("pv", `${fS(inv)} SOL`)],
+                ["CURRENT", cuEl],
+                ["NET P&L (SOL)", d("pv", [nvEl, npEl])],
+              ] as const
+            ).map(([k, v]) => d("pc", [d("pk", k), v])),
+          ),
+        ),
       );
     }
 
     const rzg = d(`rz${pin ? " p" : ""}`, ic("rz", 10), {
       "data-testid": "hud-resize-grip",
-      "aria-label": "Resize HUD",
     });
-    rzg.onpointerdown = (e) => {
-      if (pin || e.button) return;
-      e.preventDefault();
-      e.stopPropagation();
-      rz = [e.clientX, lay.width];
-      wrap.className = "w rz0";
-      capP(rzg, e.pointerId);
-      dragEv(true, onMv, onUp);
-    };
+    bindP(
+      rzg,
+      (e) => {
+        e.stopPropagation();
+        rz = [e.clientX, lay.width];
+        return true;
+      },
+      "w rz0",
+    );
     kids.push(rzg);
 
     const card = d(`velti-hud${w <= 375 ? " nw" : ""}`, kids, {
@@ -841,26 +834,39 @@ export function createHudView(sr: ShadowRoot, cb: HudActions): HudViewHandle {
     card.style.width = `${w}px`;
     wrap.replaceChildren(card);
     pos();
+    if (md !== "m") upd(s, null);
   };
 
-  addEventListener("resize", pos);
+  const onReflow = () => {
+      pos();
+      last && upd(last, null);
+    },
+    ev = (on: boolean) =>
+      onEv(on, [
+        ["resize", onReflow],
+        ["scroll", onReflow, true],
+        ["message", onAx as EventListener],
+      ]);
+  ev(true);
+  pingAx();
   return {
     render: draw,
+    patchLive(s: HudModel) {
+      last = s;
+      if (md !== "m" || !liveEls || lay.minimized || !s.vis || dg || rz)
+        return draw(s);
+      upd(s, liveEls);
+    },
     applyLayout(n: HudLayoutState) {
-      lay = { ...n, width: clampHudWidth(n.width) };
-      hp = n.x !== null && n.y !== null;
-      if (hp) {
-        x = n.x!;
-        y = n.y!;
-      }
+      x = -1;
       if (!n.minimized) md = "m";
-      if (last) draw({ ...last, lay, col: n.minimized });
+      last && draw({ ...last, lay: n, col: n.minimized }, true);
     },
     destroy() {
-      if (raf) cancelAnimationFrame(raf);
-      clearTimeout(cpT);
+      raf && cancelAnimationFrame(raf);
       onUp();
-      removeEventListener("resize", pos);
+      ev(false);
+      ov.remove();
       wrap.remove();
     },
   };

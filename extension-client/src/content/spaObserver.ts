@@ -21,8 +21,8 @@ export function resolveObservedTarget(
 ): ObservedTarget | null {
   if (ad.extractTarget) {
     const t = ad.extractTarget(url, doc);
-    if (t) return t;
-    if (ad.matchesHost(url.hostname) && url.protocol === "https:") return null;
+    if (t || (ad.matchesHost(url.hostname) && url.protocol === "https:"))
+      return t;
   }
   const m = ad.extractMint(url, doc);
   return m ? { address: m, chain: "solana" } : null;
@@ -36,18 +36,14 @@ function observe<T>(
   const hr = history as HWP;
   let p = hr[PATCH];
   if (!p) {
-    p = hr[PATCH] = {
-      count: 0,
-      push: history.pushState,
-      rep: history.replaceState,
-    };
-    const wrap = <F extends History["pushState"]>(o: F): F =>
+    p = hr[PATCH] = { count: 0, push: hr.pushState, rep: hr.replaceState };
+    const w = <F extends History["pushState"]>(o: F): F =>
       function (this: History, ...a: Parameters<F>) {
         o.apply(this, a);
         dispatchEvent(new Event(EV[0]));
       } as F;
-    history.pushState = wrap(p.push);
-    history.replaceState = wrap(p.rep);
+    hr.pushState = w(p.push);
+    hr.replaceState = w(p.rep);
   }
   p.count++;
   let last = "",
@@ -65,14 +61,15 @@ function observe<T>(
       on(v, u);
     }
   };
-  for (const e of EV) addEventListener(e, emit);
+  const ev = (on: boolean) =>
+    EV.map((e) => (on ? addEventListener : removeEventListener)(e, emit));
+  ev(true);
   const iv = setInterval(() => location.href !== lastU && emit(), 400),
     ob = new MutationObserver(() => {
-      if (tm === undefined)
-        tm = setTimeout(() => {
-          tm = undefined;
-          emit();
-        }, 150);
+      tm ??= setTimeout(() => {
+        tm = undefined;
+        emit();
+      }, 150);
     });
   ob.observe(document.documentElement, {
     childList: true,
@@ -93,10 +90,10 @@ function observe<T>(
     clearTimeout(tm);
     clearInterval(iv);
     ob.disconnect();
-    for (const e of EV) removeEventListener(e, emit);
+    ev(false);
     if (--p.count === 0) {
-      history.pushState = p.push;
-      history.replaceState = p.rep;
+      hr.pushState = p.push;
+      hr.replaceState = p.rep;
       delete hr[PATCH];
     }
   };
@@ -108,7 +105,7 @@ export const observeTargetNavigation = (
 ) =>
   observe(
     (u) => resolveObservedTarget(ad, u, document),
-    (u, t) => `${u}|${t?.chain}|${t?.address}`,
+    (u, t) => `${u}|${t?.address}`,
     cb,
   );
 

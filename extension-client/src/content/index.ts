@@ -6,11 +6,7 @@ import {
   type WalletStatusData,
 } from "../shared/hudProtocol";
 import type { HudRuntimeController } from "./hudRuntime";
-import {
-  type ObservedTarget,
-  observeTargetNavigation,
-  resolveObservedTarget,
-} from "./spaObserver";
+import { type ObservedTarget, observeTargetNavigation } from "./spaObserver";
 
 export interface ContentBootstrapOptions {
   readonly adapter: TradingTerminalAdapter;
@@ -22,94 +18,117 @@ export interface ContentBootstrapController {
   destroy(): void;
 }
 
+const DK = "velti_hud_dismissed_v1",
+  UK = "velti_ui_settings_v1";
+
 export function createContentBootstrap(
   opts: ContentBootstrapOptions,
 ): ContentBootstrapController {
   const { adapter } = opts,
     load = opts.loadRuntime ?? (() => import("./hudRuntime"));
-  let target: ObservedTarget | null = resolveObservedTarget(
-      adapter,
-      new URL(location.href),
-      document,
-    ),
+  let target: ObservedTarget | null = null,
     active = false,
     dismissed = false,
+    enabled = true,
     dead = false,
     rt: HudRuntimeController | null = null,
     loading: Promise<HudRuntimeController | null> | null = null;
 
-  const show = () => !dismissed && (Boolean(target?.address) || active);
-  const sync = async () => {
-    if (dead) return;
-    if (!show()) return rt?.setVisible(false);
-    if (!rt) {
-      loading ??= load()
-        .then((m) => {
-          if (dead) return null;
-          rt = m.createHudRuntime({
-            adapter,
-            initialMint: target?.address ?? null,
-            debounceMs: opts.debounceMs,
-            onRequestClose() {
-              dismissed = true;
-              active = false;
-              rt?.setVisible(false);
-            },
-            onOpen() {
-              dismissed = false;
-            },
-          });
-          return rt;
-        })
-        .finally(() => {
-          loading = null;
-        });
-      await loading;
-      if (dead || !rt) return;
-    }
-    rt.setMint(target?.address ?? null);
-    rt.setVisible(show());
-  };
-
-  const syncSw = () => {
-    void sendHudMessage<WalletStatusData>({ type: "GET_WALLET_STATUS" })
-      .then((st) => {
-        if (dead) return;
-        const on = Boolean(st.unlocked && st.hudActive);
-        if (on) dismissed = false;
-        active = on;
-        void sync();
+  const ch = typeof chrome < "u" ? chrome : undefined,
+    sl = ch?.storage?.local,
+    cr = ch?.runtime,
+    setD = (v: boolean) => {
+      dismissed = v;
+      void sl?.set({ [DK]: v }).catch(() => {});
+    },
+    rdEn = (v: unknown) =>
+      (v as { enabledTerminals?: Record<string, unknown> } | undefined)
+        ?.enabledTerminals?.[adapter.id] !== false,
+    initD = sl
+      ?.get([DK, UK])
+      .then((r) => {
+        if (!dead && r) {
+          if (!active && r[DK]) dismissed = true;
+          enabled = rdEn(r[UK]);
+        }
       })
-      .catch(() => undefined);
-  };
+      .catch(() => {}),
+    show = () => enabled && !dismissed && (Boolean(target?.address) || active),
+    sync = async () => {
+      await initD;
+      if (dead) return;
+      if (!show()) return rt?.setVisible(false);
+      if (!rt) {
+        if (!loading) {
+          loading = load()
+            .then((m) => {
+              if (dead) return null;
+              rt = m.createHudRuntime({
+                adapter,
+                initialMint: target?.address ?? null,
+                debounceMs: opts.debounceMs,
+                onRequestClose() {
+                  setD(true);
+                  active = false;
+                  rt?.setVisible(false);
+                },
+                onOpen: () => setD(false),
+              });
+              return rt;
+            })
+            .finally(() => {
+              loading = null;
+            });
+        }
+        await loading;
+        if (dead || !rt) return;
+      }
+      rt.setMint(target?.address ?? null);
+      rt.setVisible(show());
+    },
+    setOn = (on: boolean, disOff?: boolean) => {
+      if (on) setD(false);
+      else if (disOff && active) dismissed = true;
+      active = on;
+      void sync();
+    },
+    syncSw = () =>
+      void sendHudMessage<WalletStatusData>({ type: "GET_WALLET_STATUS" })
+        .then((st) => !dead && setOn(!!(st.unlocked && st.hudActive)))
+        .catch(() => {});
 
   const stopNav = observeTargetNavigation(adapter, (next) => {
-    if (next?.address && next.address !== target?.address) dismissed = false;
     target = next;
     void sync();
   });
 
-  const cr = typeof chrome < "u" ? chrome.runtime : undefined,
-    onMsg = (msg: unknown, sender: chrome.runtime.MessageSender) => {
-      if (
-        !cr ||
-        sender.id !== cr.id ||
-        sender.tab ||
-        !isHudSessionStateBroadcast(msg)
-      )
-        return;
-      const on = Boolean(msg.unlocked && msg.hudActive);
-      if (on) dismissed = false;
-      else if (active) dismissed = true;
-      active = on;
+  const onMsg = (msg: unknown, sender: chrome.runtime.MessageSender) => {
+    if (
+      cr &&
+      sender.id === cr.id &&
+      !sender.tab &&
+      isHudSessionStateBroadcast(msg)
+    )
+      setOn(!!(msg.unlocked && msg.hudActive), true);
+  };
+  const onSt = (c: Record<string, chrome.storage.StorageChange>, a: string) => {
+    if (!dead && a === "local" && UK in c) {
+      enabled = rdEn(c[UK]?.newValue);
       void sync();
-    };
+    }
+  };
   const dc = document,
     onVis = () => !dc.hidden && syncSw(),
-    rm = cr?.onMessage;
-  rm?.addListener(onMsg);
-  dc.addEventListener("visibilitychange", onVis);
-  void sync();
+    rEv = (on: boolean) => {
+      const l = on ? "addListener" : "removeListener";
+      dc[on ? "addEventListener" : "removeEventListener"](
+        "visibilitychange",
+        onVis,
+      );
+      cr?.onMessage?.[l](onMsg);
+      ch?.storage?.onChanged?.[l](onSt);
+    };
+  rEv(true);
   syncSw();
 
   return {
@@ -118,8 +137,7 @@ export function createContentBootstrap(
       if (dead) return;
       dead = true;
       stopNav();
-      dc.removeEventListener("visibilitychange", onVis);
-      rm?.removeListener(onMsg);
+      rEv(false);
       rt?.destroy();
       rt = null;
     },

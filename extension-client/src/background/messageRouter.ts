@@ -6,6 +6,7 @@ import {
   type RuntimeResponse,
 } from "../shared/messages";
 import type { ApiProxy } from "./apiProxy";
+import type { PaperEngine } from "./paperEngine";
 import type { PositionStore } from "./positionStore";
 import type { SessionManager } from "./sessionManager";
 import type { SolanaTransferExecutor } from "./solanaTransfer";
@@ -17,6 +18,8 @@ import type { WalletManager } from "./walletManager";
 const PASSIVE_POLL_MESSAGES = new Set<RuntimeRequest["type"]>([
   "GET_WALLET_STATUS",
   "GET_PREFERENCES",
+  "GET_PAPER_STATE",
+  "GET_TRADE_HISTORY",
   "API_HEALTH",
   "API_ANALYSIS",
   "API_STATS",
@@ -44,6 +47,7 @@ export class MessageRouter {
     private readonly transfers: SolanaTransferExecutor,
     private readonly trades: TradeExecutor,
     private readonly positions: PositionStore,
+    private readonly paper?: PaperEngine,
   ) {}
 
   async handle(
@@ -71,6 +75,9 @@ export class MessageRouter {
         "SAVE_PREFERENCES",
         "SET_HUD_ACTIVE",
         "TOUCH_ACTIVITY",
+        "GET_TRADE_HISTORY",
+        "CLEAR_TRADE_HISTORY",
+        "SET_PAPER_CONFIG",
       ].includes(value.type);
       const popup = sender.url === this.deps.popupUrl && !sender.tab;
       if (sensitive && !popup)
@@ -184,13 +191,54 @@ export class MessageRouter {
       case "API_ANALYSIS":
         return this.deps.api.analysis(message.mint, message.refresh);
       case "API_STATS":
-        this.session.identity(message.wallet);
-        return this.api.authenticated(
-          (token) => this.deps.api.stats(message.wallet, token),
-          message.wallet,
-        );
+        return this.api.getStats(message.wallet);
+      case "GET_TRADE_HISTORY":
+        if (!this.paper) return [];
+        return this.paper.getTradeHistory();
+      case "CLEAR_TRADE_HISTORY":
+        if (!this.paper) return [];
+        return this.paper.clearTradeHistory(message.mode);
       case "GET_TOKEN_POSITION":
         return this.api.getTokenPosition(message.mint);
+      case "GET_PAPER_STATE":
+        if (!this.paper) throw new Error("Paper engine unavailable");
+        return this.paper.getSnapshot();
+      case "SET_PAPER_CONFIG": {
+        if (!this.paper) throw new Error("Paper engine unavailable");
+        await this.paper.ensureHydrated();
+        const prevEnabled = this.paper.isEnabled();
+        const nextSnap = await this.paper.setConfig({
+          enabled: message.enabled,
+          startingSol: message.startingSol,
+          reset: message.reset,
+        });
+        if (prevEnabled !== nextSnap.enabled || message.reset) {
+          await this.positions.clearPaperPositions();
+        }
+        if (nextSnap.enabled) {
+          this.state.armedExits.clear();
+          this.state.preparingExits.clear();
+        }
+        return nextSnap;
+      }
+      case "PAPER_TRADE": {
+        if (!this.paper) throw new Error("Paper engine unavailable");
+        const res = await this.paper.executeTrade({
+          mint: message.mint,
+          side: message.side,
+          platform: message.platform,
+          amountSol: message.amountSol,
+          sellPct: message.sellPct,
+          slippageBps: message.slippageBps,
+          priorityFeeLamports: message.priorityFeeLamports,
+          jitoTipLamports: message.jitoTipLamports,
+          priceUsd: message.priceUsd,
+        });
+        if (message.side === "sell" && (message.sellPct ?? 0) >= 100) {
+          await this.positions.afterSell(message.mint, 100);
+        }
+        return res;
+      }
       case "API_REGISTER":
         this.session.identity(message.body.wallet);
         return this.api.authenticated(

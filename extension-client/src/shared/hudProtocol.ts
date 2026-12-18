@@ -45,6 +45,28 @@ export interface HudTokenPosition {
   readonly sol: number;
   readonly token: number;
   readonly tokenUsd: number;
+  readonly solPriceUsd?: number;
+  readonly investedSol?: number;
+  readonly entryPriceUsd?: number;
+  readonly paper?: boolean;
+}
+
+export const PAPER_STORAGE_KEY = "velti_paper_state_v1";
+
+export interface PaperStateSnapshot {
+  readonly enabled: boolean;
+  readonly startingSol: number;
+  readonly solBalance: number;
+}
+
+export interface PaperTradeResult {
+  readonly signature: string;
+  readonly solBalance: number;
+  readonly tokens: number;
+  readonly investedSol: number;
+  readonly entryPriceUsd: number | null;
+  readonly execPriceUsd: number;
+  readonly feeSol: number;
 }
 
 export type HudRuntimeRequest =
@@ -53,8 +75,27 @@ export type HudRuntimeRequest =
         | "GET_WALLET_STATUS"
         | "GET_ACTIVE_ALERTS"
         | "GET_PREFERENCES"
+        | "GET_PAPER_STATE"
         | "CLOSE_HUD"
         | "TOUCH_ACTIVITY";
+    }
+  | {
+      type: "SET_PAPER_CONFIG";
+      enabled: boolean;
+      startingSol?: number;
+      reset?: boolean;
+    }
+  | {
+      type: "PAPER_TRADE";
+      mint: string;
+      side: "buy" | "sell";
+      platform: BuildTxRequest["platform"];
+      amountSol?: number;
+      sellPct?: number;
+      slippageBps: number;
+      priorityFeeLamports?: number;
+      jitoTipLamports?: number;
+      priceUsd?: number;
     }
   | {
       type: "SIGN_AND_SEND_TX";
@@ -99,7 +140,7 @@ export type HudRuntimeResponse<T = unknown> =
   | { ok: false; error: string };
 
 const rec = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
+  Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
 export const isHudSessionStateBroadcast = (
   v: unknown,
@@ -120,21 +161,18 @@ export const isHudGuardEventBroadcast = (
 
 export const sendHudMessage = <T = unknown>(m: HudRuntimeRequest): Promise<T> =>
   new Promise((res, rej) => {
-    const E = "Reload tab (↻ / F5)";
+    const E = "Reload tab (F5)",
+      er = (x: string) => rej(new Error(x));
     try {
       const cr = chrome.runtime;
       cr.sendMessage(m, (r: HudRuntimeResponse<T> | undefined) => {
         const e = cr.lastError;
         if (e)
-          return rej(
-            new Error(
-              /invalid/i.test(e.message ?? "") ? E : (e.message ?? "SW error"),
-            ),
-          );
-        if (!r?.ok) return rej(new Error(r ? r.error : "No SW response"));
-        res(r.data as T);
+          er(/invalid/i.test(e.message ?? "") ? E : (e.message ?? "SW err"));
+        else if (!r?.ok) er(r ? r.error : "No SW");
+        else res(r.data as T);
       });
     } catch {
-      rej(new Error(E));
+      er(E);
     }
   });

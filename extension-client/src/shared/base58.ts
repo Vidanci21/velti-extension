@@ -1,20 +1,17 @@
-const A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz",
-  AM = new Int16Array(128).fill(-1);
-for (let i = 0; i < 58; i++) AM[A.charCodeAt(i)] = i;
+const A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
 export function decodeBase58(s: string): Uint8Array | null {
   if (!s.length) return new Uint8Array(0);
   let z = 0,
     len = 0;
-  while (z < s.length && s.charCodeAt(z) === 49) z++;
+  while (s[z] === "1") z++;
   const b = new Uint8Array((((s.length - z) * 733) / 1000 + 1) >>> 0);
   for (let i = z; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
-    let c = ch < 128 ? (AM[ch] ?? -1) : -1;
+    let c = A.indexOf(s[i]!);
     if (c < 0) return null;
     let j = 0;
     for (let k = b.length - 1; (c || j < len) && k >= 0; k--, j++) {
-      c += 58 * (b[k] ?? 0);
+      c += 58 * b[k]!;
       b[k] = c & 255;
       c >>>= 8;
     }
@@ -23,7 +20,7 @@ export function decodeBase58(s: string): Uint8Array | null {
   let p = b.length - len;
   while (p < b.length && !b[p]) p++;
   const out = new Uint8Array(z + b.length - p);
-  for (let i = z; p < b.length; i++, p++) out[i] = b[p] ?? 0;
+  out.set(b.subarray(p), z);
   return out;
 }
 

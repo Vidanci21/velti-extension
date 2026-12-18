@@ -1,8 +1,8 @@
-export const HUD_LAYOUT_KEY = "velti_hud_layout_v1";
-export const HUD_SETTINGS_KEY = "velti_hud_settings_v1";
-export const HUD_MIN_WIDTH = 320;
-export const HUD_DEFAULT_WIDTH = 380;
-export const HUD_MAX_WIDTH = 520;
+export const HUD_LAYOUT_KEY = "velti_hud_layout_v1",
+  HUD_SETTINGS_KEY = "velti_hud_settings_v1",
+  HUD_MIN_WIDTH = 320,
+  HUD_DEFAULT_WIDTH = 380,
+  HUD_MAX_WIDTH = 520;
 
 export type HudPriorityFee = "fast" | "turbo" | "ultra";
 export type HudGasTier = "low" | "fast" | "max";
@@ -58,20 +58,23 @@ const M = Math,
 export const clampHudWidth = (w: number): number =>
   M.min(
     HUD_MAX_WIDTH,
-    M.max(HUD_MIN_WIDTH, M.round(F(w) ? w : HUD_DEFAULT_WIDTH)),
+    M.max(HUD_MIN_WIDTH, M.round(N(w) ? w : HUD_DEFAULT_WIDTH)),
   );
+
+const rn = (v: unknown) => (N(v) ? M.round(v) : null);
 
 export const sanitizeHudLayout = (raw: unknown): HudLayoutState => {
   const o = O(raw);
-  if (!o) return DEFAULT_HUD_LAYOUT;
-  return {
-    x: N(o.x) ? M.round(o.x) : null,
-    y: N(o.y) ? M.round(o.y) : null,
-    width: clampHudWidth(N(o.width) ? o.width : HUD_DEFAULT_WIDTH),
-    pinned: B(o.pinned, false),
-    minimized: B(o.minimized, false),
-    ...(N(o.resetNonce) ? { resetNonce: o.resetNonce } : {}),
-  };
+  return o
+    ? {
+        x: rn(o.x),
+        y: rn(o.y),
+        width: clampHudWidth(o.width as number),
+        pinned: B(o.pinned, false),
+        minimized: B(o.minimized, false),
+        ...(N(o.resetNonce) ? { resetNonce: o.resetNonce } : {}),
+      }
+    : DEFAULT_HUD_LAYOUT;
 };
 
 const q4 = (
@@ -91,22 +94,23 @@ export const sanitizeHudSettings = (raw: unknown): HudTradeSettings => {
   const o = O(raw),
     d = DEFAULT_HUD_SETTINGS;
   if (!o) return d;
-  const sl = Number(o.slippagePct);
-  const pf = o.priorityFee;
-  const gs = o.gas;
-  return {
-    buyPresets: q4(o.buyPresets, d.buyPresets, 1e-4, 1e3),
-    sellPresets: q4(o.sellPresets, d.sellPresets, 1, 100),
-    slippagePct:
-      F(sl) && sl >= 0.1 && sl <= 99 ? M.round(sl * 100) / 100 : d.slippagePct,
-    priorityFee:
-      pf === "fast" || pf === "turbo" || pf === "ultra" ? pf : d.priorityFee,
-    gas: gs === "low" || gs === "fast" || gs === "max" ? gs : d.gas,
-    mevProtect: B(o.mevProtect, d.mevProtect),
-    autoRetry: B(o.autoRetry, d.autoRetry),
-    instantSell: B(o.instantSell, d.instantSell),
-    antiRugEnabled: B(o.antiRugEnabled, d.antiRugEnabled),
-  };
+  const sl = Number(o.slippagePct),
+    pf = o.priorityFee as HudPriorityFee,
+    gs = o.gas as HudGasTier,
+    out: Record<string, unknown> = {
+      ...d,
+      buyPresets: q4(o.buyPresets, d.buyPresets, 1e-4, 1e3),
+      sellPresets: q4(o.sellPresets, d.sellPresets, 1, 100),
+      slippagePct:
+        F(sl) && sl >= 0.1 && sl <= 99
+          ? M.min(50, M.round(sl * 100) / 100)
+          : d.slippagePct,
+      priorityFee: ["fast", "turbo", "ultra"].includes(pf) ? pf : d.priorityFee,
+      gas: ["low", "fast", "max"].includes(gs) ? gs : d.gas,
+    };
+  for (const k of ["mevProtect", "autoRetry", "instantSell", "antiRugEnabled"])
+    if (typeof o[k] === "boolean") out[k] = o[k];
+  return out as unknown as HudTradeSettings;
 };
 
 export const slippagePctToBps = (p: number) =>
@@ -114,30 +118,23 @@ export const slippagePctToBps = (p: number) =>
 export const priorityFeeToLamports = (t: HudPriorityFee) =>
   t === "fast" ? 5e4 : t === "ultra" ? 5e5 : 15e4;
 
-const cs = () => (typeof chrome < "u" ? chrome.storage?.local : undefined);
-const rd = async <T>(k: string, f: (v: unknown) => T): Promise<T> => {
-  try {
-    const r = await cs()?.get(k);
-    if (r && k in r) return f(r[k]);
-  } catch {}
-  try {
-    const s = localStorage.getItem(k);
-    if (s) return f(JSON.parse(s));
-  } catch {}
-  return f(null);
-};
-const wr = async <T>(k: string, v: T) => {
-  try {
-    localStorage.setItem(k, JSON.stringify(v));
-  } catch {}
-  try {
-    await cs()?.set({ [k]: v });
-  } catch {}
-};
+const cs = () => (typeof chrome < "u" ? chrome.storage?.local : undefined),
+  rd = async <T>(k: string, f: (v: unknown) => T): Promise<T> => {
+    try {
+      return f((await cs()?.get(k))?.[k]);
+    } catch {
+      return f(null);
+    }
+  },
+  wr = async <T>(k: string, v: T) => {
+    try {
+      await cs()?.set({ [k]: v });
+    } catch {}
+  };
 
-export const loadHudLayout = () => rd(HUD_LAYOUT_KEY, sanitizeHudLayout);
-export const saveHudLayout = (n: HudLayoutState) =>
-  wr(HUD_LAYOUT_KEY, sanitizeHudLayout(n));
-export const loadHudSettings = () => rd(HUD_SETTINGS_KEY, sanitizeHudSettings);
-export const saveHudSettings = (n: HudTradeSettings) =>
-  wr(HUD_SETTINGS_KEY, sanitizeHudSettings(n));
+export const loadHudLayout = () => rd(HUD_LAYOUT_KEY, sanitizeHudLayout),
+  saveHudLayout = (n: HudLayoutState) =>
+    wr(HUD_LAYOUT_KEY, sanitizeHudLayout(n)),
+  loadHudSettings = () => rd(HUD_SETTINGS_KEY, sanitizeHudSettings),
+  saveHudSettings = (n: HudTradeSettings) =>
+    wr(HUD_SETTINGS_KEY, sanitizeHudSettings(n));

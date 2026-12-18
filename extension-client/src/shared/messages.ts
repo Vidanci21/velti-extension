@@ -14,13 +14,17 @@ import type {
   HudRuntimeBroadcast,
   HudRuntimeResponse,
   HudTokenPosition,
+  PaperStateSnapshot,
+  PaperTradeResult,
   SignedTxResult,
   WalletStatusData,
 } from "./hudProtocol";
-import type {
-  PopupRuntimeRequest,
-  SignedSolanaTransferResult,
-  WalletPreferences,
+import {
+  type PopupRuntimeRequest,
+  type SignedSolanaTransferResult,
+  TRADE_HISTORY_STORAGE_KEY,
+  type TradeHistoryEntry,
+  type WalletPreferences,
 } from "./popupProtocol";
 
 export type {
@@ -28,11 +32,15 @@ export type {
   HudRuntimeBroadcast,
   HudRuntimeResponse,
   HudTokenPosition,
+  PaperStateSnapshot,
+  PaperTradeResult,
   SignedSolanaTransferResult,
   SignedTxResult,
+  TradeHistoryEntry,
   WalletPreferences,
   WalletStatusData,
 };
+export { TRADE_HISTORY_STORAGE_KEY };
 
 export const DEFAULT_STARTER_FEE_BPS = FEE_TIER_CONFIGS[0]?.bps ?? 65;
 export const MAX_PROTOCOL_TIER_BPS = FEE_TIER_CONFIGS.reduce(
@@ -276,10 +284,51 @@ export function isRuntimeRequest(v: unknown): v is RuntimeRequest {
     case "DELETE_WALLET":
     case "GET_ACTIVE_ALERTS":
     case "GET_PREFERENCES":
+    case "GET_PAPER_STATE":
+    case "GET_TRADE_HISTORY":
     case "API_HEALTH":
     case "CLOSE_HUD":
     case "TOUCH_ACTIVITY":
       return exact(v, ["type"]);
+    case "CLEAR_TRADE_HISTORY":
+      return (
+        exact(v, ["type", "mode"]) &&
+        optional(v.mode, (x) => x === "paper" || x === "live")
+      );
+    case "SET_PAPER_CONFIG":
+      return (
+        exact(v, ["type", "enabled", "startingSol", "reset"]) &&
+        typeof v.enabled === "boolean" &&
+        optional(v.startingSol, (x) => num(x, 0.01, 100_000)) &&
+        optional(v.reset, (x) => typeof x === "boolean")
+      );
+    case "PAPER_TRADE":
+      return (
+        exact(v, [
+          "type",
+          "mint",
+          "side",
+          "platform",
+          "amountSol",
+          "sellPct",
+          "slippageBps",
+          "priorityFeeLamports",
+          "jitoTipLamports",
+          "priceUsd",
+        ]) &&
+        isPublicKey(v.mint) &&
+        platform(v.platform) &&
+        num(v.slippageBps, 1, 5000, true) &&
+        optional(v.priorityFeeLamports, (x) => num(x, 0, 100_000_000, true)) &&
+        optional(v.jitoTipLamports, (x) => num(x, 0, 100_000_000, true)) &&
+        optional(v.priceUsd, (x) => num(x, 0, Number.MAX_SAFE_INTEGER)) &&
+        (v.side === "buy"
+          ? num(v.amountSol, Number.MIN_VALUE, 100_000) &&
+            v.sellPct === undefined
+          : v.side === "sell" &&
+            num(v.sellPct, 1, 100) &&
+            v.amountSol === undefined)
+      );
     case "CREATE_WALLET":
     case "UNLOCK_WALLET":
     case "EXPORT_PRIVATE_KEY":
@@ -558,6 +607,7 @@ export function isGuardServerEvent(v: unknown): v is GuardServerEvent {
                 "sellPct",
                 "unsignedTxBase64",
                 "recentBlockhash",
+                "feeBreakdown",
                 "timestamp",
               ]
             : [
@@ -586,7 +636,8 @@ export function isGuardServerEvent(v: unknown): v is GuardServerEvent {
         (v.type === "EXECUTE_AUTO_EXIT"
           ? num(v.sellPct, 1, 100) &&
             isBase64Transaction(v.unsignedTxBase64) &&
-            isPublicKey(v.recentBlockhash)
+            isPublicKey(v.recentBlockhash) &&
+            optional(v.feeBreakdown, isFeeBreakdown)
           : text(v.armId, 128))
       );
     default:

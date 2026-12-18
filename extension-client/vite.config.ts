@@ -10,7 +10,6 @@ export default defineConfig(({ mode }) => {
     [
       env.VITE_API_URL ?? "https://api.velti.fun",
       env.VITE_WS_URL ?? "wss://api.velti.fun",
-      env.VITE_RPC_URL ?? "https://api.mainnet-beta.solana.com",
     ],
     env.VITE_REQUIRE_TLS === "true",
   );

@@ -508,7 +508,7 @@ export function validateSolanaTransferPolicy(
   }
 
   if (unitPrice !== undefined) {
-    const computedUnits = unitLimit ?? 200_000n;
+    const computedUnits = unitLimit ?? BigInt((1 + ataCreateCount) * 200_000);
     const priorityLamports =
       (computedUnits * unitPrice + 999_999n) / 1_000_000n;
     if (priorityLamports > maxPriority) reject("priority fee exceeds limit");

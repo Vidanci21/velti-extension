@@ -1174,4 +1174,75 @@ describe("browser lifecycle installation", () => {
     expect(clearAlarm).toHaveBeenCalledWith(watchdogAlarm);
     expect(stored[POSITIONS_STORAGE_KEY]).toEqual([f.position]);
   });
+
+  it("allows direct EXECUTE_AUTO_EXIT referrer fee split via feeBreakdown and falls back on fee mismatch", async () => {
+    const f = await fixture();
+    await f.unlock();
+    await f.subscribe();
+    const referrer = Keypair.generate().publicKey;
+    const blockhash = Keypair.generate().publicKey.toBase58();
+    const txWithReferrer = Buffer.from(
+      new VersionedTransaction(
+        new TransactionMessage({
+          payerKey: f.keypair.publicKey,
+          recentBlockhash: blockhash,
+          instructions: [
+            SystemProgram.transfer({
+              fromPubkey: f.keypair.publicKey,
+              toPubkey: new PublicKey(VELTI_TREASURY_WALLET),
+              lamports: 650,
+            }),
+            SystemProgram.transfer({
+              fromPubkey: f.keypair.publicKey,
+              toPubkey: referrer,
+              lamports: 350,
+            }),
+          ],
+        }).compileToV0Message(),
+      ).serialize(),
+    ).toString("base64");
+
+    await f.delivered(
+      f.execute({
+        alertId: "direct-referrer-ok",
+        unsignedTxBase64: txWithReferrer,
+        recentBlockhash: blockhash,
+        feeBreakdown: {
+          ...f.build.feeBreakdown,
+          protocolFeeLamports: "1000",
+          treasuryFeeLamports: "650",
+          referrerWallet: referrer.toBase58(),
+          referrerFeeLamports: "350",
+          referrerSharePct: 35,
+          jitoTipLamports: "0",
+        },
+      }),
+      "signed",
+    );
+    expect(f.api.buildTx).not.toHaveBeenCalled();
+    expect(f.api.relaySolanaTx).toHaveBeenCalledOnce();
+
+    // Tampered tier bps in feeBreakdown must reject direct tx and fall back to liveExit rebuild.
+    f.api.buildTx.mockClear();
+    await f.subscribe();
+    await f.delivered(
+      f.execute({
+        alertId: "direct-referrer-tampered",
+        unsignedTxBase64: txWithReferrer,
+        recentBlockhash: blockhash,
+        feeBreakdown: {
+          ...f.build.feeBreakdown,
+          appliedTierBps: 999,
+          protocolFeeLamports: "1000",
+          treasuryFeeLamports: "650",
+          referrerWallet: referrer.toBase58(),
+          referrerFeeLamports: "350",
+          referrerSharePct: 35,
+          jitoTipLamports: "0",
+        },
+      }),
+      "signed",
+    );
+    expect(f.api.buildTx).toHaveBeenCalledOnce();
+  });
 });

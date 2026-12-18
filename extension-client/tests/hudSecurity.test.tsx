@@ -333,9 +333,12 @@ describe("Velti Floating HUD — Closed Shadow DOM, Settings, Presets & Security
     ).toBe(true);
     expect(storageData[HUD_LAYOUT_KEY]).toMatchObject({ pinned: true });
 
-    // Close button collapses to floating dock chip and pauses polling
+    // Close button hides the HUD completely, notifies background, and pauses polling
     await click(sr, "Close HUD");
-    expect(sr.textContent).toContain("Open");
+    expect(sr.querySelector("#velti-hud-container")).toBeNull();
+    expect(sr.textContent).not.toContain("Open");
+    expect(sr.textContent).not.toContain("VELTI HUD");
+    expect(messages().some((m) => m.type === "CLOSE_HUD")).toBe(true);
 
     const count = messages().length;
     await vi.advanceTimersByTimeAsync(16000);
@@ -450,6 +453,56 @@ describe("Velti Floating HUD — Closed Shadow DOM, Settings, Presets & Security
     boot.destroy();
   });
 
+  it("keeps HUD closed across token navigation until re-opened via SESSION_STATE_BROADCAST", async () => {
+    window.history.replaceState({}, "", `/meme/${fixtures.mintA}`);
+    const runtimeMod = await import("../src/content/hudRuntime");
+    let sr: ShadowRoot | null = null;
+    const testAdapter = {
+      ...axiomAdapter,
+      matchesHost: () => true,
+      extractTarget: undefined,
+      extractMint: (url: URL) => url.pathname.split("/").pop() ?? null,
+    };
+    const boot = createContentBootstrap({
+      adapter: testAdapter,
+      loadRuntime: async () => ({
+        createHudRuntime: (opts) => {
+          const ctrl = runtimeMod.createHudRuntime(opts);
+          sr = ctrl.getShadowRoot();
+          return ctrl;
+        },
+      }),
+      debounceMs: 0,
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    const host = document.getElementById("velti-shadow-host") as HTMLElement;
+    expect(host).not.toBeNull();
+    expect(sr).not.toBeNull();
+    expect(sr!.querySelector("#velti-hud-container")).not.toBeNull();
+
+    // Closing the HUD hides it and persists dismissal
+    await click(sr!, "Close HUD");
+    expect(sr!.querySelector("#velti-hud-container")).toBeNull();
+
+    // Navigating to another token must NOT re-open the HUD
+    window.history.pushState({}, "", `/meme/${fixtures.mintB}`);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await flushMicrotasks();
+    expect(sr!.querySelector("#velti-hud-container")).toBeNull();
+
+    // Clicking the HUD button in the side panel broadcasts hudActive: true and re-opens it
+    dispatchBroadcast(
+      { type: "SESSION_STATE_BROADCAST", unlocked: true, hudActive: true },
+      sender,
+    );
+    await flushMicrotasks();
+    expect(sr!.querySelector("#velti-hud-container")).not.toBeNull();
+
+    boot.destroy();
+  });
+
   it("blocks 0-balance sell/buy and renders live profit, loss, and flat P&L states", async () => {
     const oldHandler = handler;
     handler = (m) =>
@@ -536,5 +589,131 @@ describe("Velti Floating HUD — Closed Shadow DOM, Settings, Presets & Security
 
     expect(document.querySelectorAll("#velti-shadow-host")).toHaveLength(1);
     first.destroy();
+  });
+
+  it("computes dynamic PnL with live solPriceUsd and syncs Paper Trading from Settings storage", async () => {
+    const oldHandler = handler;
+    let paperOn = false;
+    let paperBal = 10;
+    handler = async (m) => {
+      if (m.type === "GET_PAPER_STATE") {
+        return { enabled: paperOn, startingSol: 10, solBalance: paperBal };
+      }
+      if (m.type === "GET_TOKEN_POSITION") {
+        return {
+          sol: paperOn ? paperBal : 0.1,
+          token: 850,
+          tokenUsd: 0.85,
+          solPriceUsd: 85,
+          investedSol: 0.01,
+          entryPriceUsd: 0.001,
+          paper: paperOn,
+        };
+      }
+      if (m.type === "PAPER_TRADE") {
+        paperBal -= m.amountSol ?? 0;
+        return {
+          signature: "PAPER_test_1",
+          solBalance: paperBal,
+          tokens: 8500,
+          investedSol: 0.1,
+          entryPriceUsd: 0.001,
+          execPriceUsd: 0.001,
+          feeSol: 0.0008,
+        };
+      }
+      return oldHandler(m);
+    };
+
+    const hud = await mountHud(fixtures.mintA);
+    const sr = hud.getShadowRoot();
+    // With real solPriceUsd=85 and 850 tokens @ $0.001 = $0.85 = 0.0100 SOL (NOT -43% from hardcoded 150!)
+    expect(sr.textContent).toContain("0.0100 SOL");
+    // Live PRICE_TICK (+20% to $0.0012) immediately updates Current & Net PnL dynamically
+    dispatchBroadcast(
+      {
+        type: "GUARD_EVENT_BROADCAST",
+        event: {
+          type: "PRICE_TICK",
+          wallet: fixtures.wallet,
+          mint: fixtures.mintA,
+          priceUsd: 0.0012,
+          marketCapUsd: 120_000,
+          peakPriceUsd: 0.0012,
+          pnlPct: 20,
+          devHoldingPct: 2,
+          timestamp: new Date().toISOString(),
+        },
+      },
+      sender,
+    );
+    await flushMicrotasks();
+    expect(sr.textContent).toContain("0.0120 SOL");
+    expect(sr.textContent).toContain("+20.0%");
+
+    // Live terminal document.title tick patches PnL in-place (same DOM button ref) and renders Chart Entry overlay
+    const chartEl = document.createElement("div");
+    chartEl.setAttribute("data-testid", "chart-container");
+    chartEl.getBoundingClientRect = () =>
+      ({
+        top: 50,
+        left: 20,
+        width: 800,
+        height: 400,
+        bottom: 450,
+        right: 820,
+        x: 20,
+        y: 50,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    document.body.appendChild(chartEl);
+    const buyBtnBefore = sr.querySelector('button[aria-label="Buy 0.1 SOL"]');
+    document.title = "$0.0014 | TOKEN";
+    vi.advanceTimersByTime(300);
+    await flushMicrotasks();
+    expect(sr.querySelector('button[aria-label="Buy 0.1 SOL"]')).toBe(
+      buyBtnBefore,
+    );
+    expect(sr.textContent).toContain("0.0140 SOL");
+    expect(sr.textContent).toContain("+40.0%");
+    const ovEl = sr.querySelector<HTMLElement>(".ov");
+    const ovLnEl = sr.querySelector<HTMLElement>(".ovl");
+    // Without calibrated chart Y-axis, entry overlay stays hidden (no fake drifting line)
+    expect(ovEl?.style.display).toBe("none");
+    // Calibrated linear Y-axis ($0.002 -> y=0, $0.001 -> y=200, $0.000 -> y=400; canvas top=50, width=70)
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { __agAx: 1, f: [400, -200_000, 0, 50, 70, 0.001] },
+        source: window,
+      }),
+    );
+    await flushMicrotasks();
+    expect(ovEl?.style.display).toBe("block");
+    expect(ovLnEl?.style.top).toBe("200px");
+    expect(sr.textContent).toContain("ENTRY $0.00100 · +40.0%");
+    // When price moves again, PnL updates live while ENTRY line Y stays static at 200px
+    document.title = "$0.0018 | TOKEN";
+    vi.advanceTimersByTime(300);
+    await flushMicrotasks();
+    expect(ovLnEl?.style.top).toBe("200px");
+    expect(sr.textContent).toContain("ENTRY $0.00100 · +80.0%");
+    chartEl.remove();
+    document.title = "";
+
+    // Enable Paper Trading from Popup Settings (persisted to chrome.storage.local -> syncs HUD immediately)
+    paperOn = true;
+    emitStorageChange("velti_paper_state_v1", {
+      enabled: true,
+      startingSol: 10,
+      solBalance: 10,
+    });
+    await flushMicrotasks();
+    expect(sr.textContent).toContain("10.00 SOL");
+
+    await click(sr, "Buy 0.1 SOL");
+
+    expect(messages().some((m) => m.type === "PAPER_TRADE")).toBe(true);
+    expect(messages().some((m) => m.type === "API_BUILD_TX")).toBe(false);
+    expect(sr.textContent).toContain("(PAPER)");
   });
 });

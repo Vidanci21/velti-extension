@@ -5,10 +5,11 @@ export function maintainHudHost(
   onDrop?: () => void,
 ): () => void {
   const de = document.documentElement;
+  const g = globalThis as { __vhTok?: string };
   let body: HTMLElement | null = null;
   const obs = new MutationObserver(() => mount());
   const mount = () => {
-    if (tok && de.dataset.vh !== tok) {
+    if (tok && g.__vhTok !== tok) {
       obs.disconnect();
       host.remove();
       onDrop?.();

@@ -5,6 +5,7 @@ import {
   type RuntimeRequest,
 } from "../shared/messages";
 import { signAuthMessage } from "../wallet/crypto";
+import type { PaperEngine } from "./paperEngine";
 import type { SessionManager } from "./sessionManager";
 import type { BackgroundState } from "./state";
 import type { BackgroundDependencies } from "./types";
@@ -14,6 +15,7 @@ export class ApiProxy {
     private readonly state: BackgroundState,
     private readonly deps: BackgroundDependencies,
     private readonly session: SessionManager,
+    private readonly paper?: PaperEngine,
   ) {}
 
   async authenticate(requestedWallet?: string): Promise<string> {
@@ -128,6 +130,12 @@ export class ApiProxy {
     const wallet = this.session
       .requireWallet(message.wallet)
       .publicKey.toBase58();
+    if (this.paper) {
+      await this.paper.ensureHydrated();
+      if (this.paper.isEnabled()) {
+        return this.paper.getPaperBalances(wallet);
+      }
+    }
     const preferences = await this.deps.keystore.getPreferences();
     if (!isWalletPreferences(preferences))
       throw new Error("Invalid stored preferences");
@@ -147,6 +155,12 @@ export class ApiProxy {
   }
 
   async getTokenPosition(mint: string): Promise<HudTokenPosition> {
+    if (this.paper) {
+      await this.paper.ensureHydrated();
+      if (this.paper.isEnabled()) {
+        return this.paper.getPaperTokenPosition(mint);
+      }
+    }
     const wallet = this.session.requireWallet().publicKey.toBase58();
     const balances = await this.authenticated(
       (token) => this.deps.api.getBalances(wallet, [mint], token),
@@ -155,17 +169,50 @@ export class ApiProxy {
     const native = balances.balances.find((b) => b.isNative);
     if (native && Number.isFinite(native.priceUsd) && native.priceUsd > 0)
       this.state.solPriceUsd = native.priceUsd;
+    const solPriceUsd =
+      (native && Number.isFinite(native.priceUsd) && native.priceUsd > 0
+        ? native.priceUsd
+        : undefined) ?? this.state.solPriceUsd;
     const tok = balances.balances.find(
       (b) => !b.isNative && b.address === mint,
     );
     const sol = Number(native?.uiBalance ?? 0);
     const token = Number(tok?.uiBalance ?? 0);
     const tokenUsd = tok?.valueUsd ?? 0;
+    const basis = this.paper
+      ? await this.paper.getLiveCostBasis(wallet, mint)
+      : undefined;
     return {
       sol: Number.isFinite(sol) && sol >= 0 ? sol : 0,
       token: Number.isFinite(token) && token >= 0 ? token : 0,
       tokenUsd: Number.isFinite(tokenUsd) && tokenUsd >= 0 ? tokenUsd : 0,
+      ...(solPriceUsd !== undefined &&
+      Number.isFinite(solPriceUsd) &&
+      solPriceUsd > 0
+        ? { solPriceUsd }
+        : {}),
+      ...(basis && token > 0
+        ? {
+            investedSol: basis.investedSol,
+            entryPriceUsd: basis.entryPriceUsd,
+          }
+        : {}),
+      paper: false,
     };
+  }
+
+  async getStats(wallet: string): Promise<unknown> {
+    this.session.identity(wallet);
+    if (this.paper) {
+      await this.paper.ensureHydrated();
+      if (this.paper.isEnabled()) {
+        return this.paper.getPaperStats(wallet);
+      }
+    }
+    return this.authenticated(
+      (token) => this.deps.api.stats(wallet, token),
+      wallet,
+    );
   }
 
   async health(): Promise<unknown> {

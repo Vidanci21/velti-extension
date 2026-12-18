@@ -24,6 +24,9 @@ import {
   type GuardExecution,
   type HudTokenPosition,
   isHudGuardEventBroadcast,
+  PAPER_STORAGE_KEY,
+  type PaperStateSnapshot,
+  type PaperTradeResult,
   type SignedTxResult,
   sendHudMessage as send,
   type WalletStatusData,
@@ -47,16 +50,17 @@ export interface HudRuntimeController {
 }
 
 const EMPTY = {
-  an: null,
-  ld: false,
-  tk: null,
-  ex: null,
-  to: null,
-  ep: null,
-  bs: 0,
-  pos: null,
-} as const;
-const isN = (x: unknown): x is number => typeof x === "number";
+    an: null,
+    ld: false,
+    tk: null,
+    ex: null,
+    to: null,
+    ep: null,
+    bs: 0,
+    pos: null,
+    lpx: undefined,
+  } as const,
+  isN = (x: unknown): x is number => typeof x === "number";
 
 export function createHudRuntime(
   opts: HudRuntimeOptions,
@@ -66,8 +70,8 @@ export function createHudRuntime(
     dc = document,
     HID = "velti-shadow-host",
     tok = `${Math.random()}`,
-    de = dc.documentElement;
-  de.dataset.vh = tok;
+    gt = globalThis as { __vhTok?: string };
+  gt.__vhTok = tok;
   for (const el of dc.querySelectorAll(`#${HID}`)) el.remove();
   const host = dc.createElement("div");
   host.id = HID;
@@ -76,8 +80,6 @@ export function createHudRuntime(
 
   let s: HudModel = {
       ...EMPTY,
-      pl: ad.id,
-      lb: ad.label,
       m: opts.initialMint,
       col: false,
       vis: true,
@@ -90,15 +92,18 @@ export function createHudRuntime(
       by: null,
       cfg: DEFAULT_HUD_SETTINGS,
       lay: DEFAULT_HUD_LAYOUT,
+      pp: null,
     },
     prefs: WalletPreferences | null = null,
     lastRst = 0,
     seq = 0,
     dead = false,
-    debT: ReturnType<typeof setTimeout> | undefined;
+    lastT = "",
+    debT: ReturnType<typeof setTimeout> | undefined,
+    rfT: ReturnType<typeof setTimeout> | undefined;
 
   const renderAll = () => {
-      if (!dead) view.render(s);
+      dead || view.render(s);
     },
     set = (p: Partial<HudModel>) => {
       s = { ...s, ...p };
@@ -110,31 +115,43 @@ export function createHudRuntime(
         to: {
           k: "e",
           t,
-          d: typeof e === "string" ? e : e instanceof Error ? e.message : "Err",
+          d: `${e instanceof Error ? e.message : e || "Err"}`,
         },
       }),
     visOk = () => !dead && !dc.hidden && !s.col && s.vis,
+    wPk = () => (s.ws.unlocked ? s.ws.publicKey : null),
+    cPx = () => s.lpx || s.tk?.priceUsd || s.an?.priceUsd || 0,
     q = <T>(m: Parameters<typeof send>[0]) => send<T>(m).catch(() => undefined),
     refreshW = async () => {
       const ws = await q<WalletStatusData>({ type: "GET_WALLET_STATUS" });
-      if (dead || !ws) return;
-      s.ws = ws;
-      if (ws.publicKey && ws.unlocked) {
-        const m = s.m;
-        if (m)
-          void q<HudTokenPosition | undefined>({
-            type: "GET_TOKEN_POSITION",
-            mint: m,
-          }).then(
-            (p) =>
-              !dead &&
-              s.m === m &&
-              p &&
-              [p.sol, p.token, p.tokenUsd].every(isN) &&
-              set({ pos: p }),
-          );
-        renderAll();
-      } else set({ pos: null });
+      if (dead) return;
+      if (ws) s.ws = ws;
+      const m = s.m;
+      if (!s.pp?.enabled && !wPk()) return set({ pos: null });
+      m &&
+        void q<HudTokenPosition>({
+          type: "GET_TOKEN_POSITION",
+          mint: m,
+        }).then((p) => {
+          if (
+            dead ||
+            s.m !== m ||
+            !p ||
+            ![p.sol, p.token, p.tokenUsd].every(isN)
+          )
+            return;
+          const { solPriceUsd: sp, investedSol: iv, entryPriceUsd: ep } = p,
+            u: Partial<HudModel> = { pos: p };
+          if (isN(sp) && sp > 0) u.solPriceUsd = sp;
+          if (isN(iv) && iv >= 0) u.bs = iv;
+          else if (p.token <= 0) {
+            u.bs = 0;
+            u.ep = null;
+          }
+          if (isN(ep) && ep > 0) u.ep = ep;
+          set(u);
+        });
+      renderAll();
     },
     refreshAux = () => {
       if (!visOk()) return;
@@ -143,20 +160,14 @@ export function createHudRuntime(
         if (!dead && p) prefs = p;
       });
     },
-    loadAn = async (mint: string, force?: boolean, silent?: boolean) => {
+    loadAn = async (mint: string, silent?: boolean) => {
       const id = ++seq;
-      if (!silent) set({ ld: true });
-      try {
-        const an = await send<TokenAnalysisResponse>({
-          type: "API_ANALYSIS",
-          mint,
-          ...(force ? { refresh: true } : {}),
-        });
-        if (dead || id !== seq || s.m !== mint) return;
-        set({ an, ld: false });
-      } catch {
-        if (!dead && id === seq && s.m === mint) set({ ld: false });
-      }
+      silent || set({ ld: true });
+      const an = await q<TokenAnalysisResponse>({ type: "API_ANALYSIS", mint });
+      !dead &&
+        id === seq &&
+        s.m === mint &&
+        set(an ? { an, ld: false } : { ld: false });
     },
     sched = (mint: string | null) => {
       clearTimeout(debT);
@@ -168,57 +179,59 @@ export function createHudRuntime(
         debMs,
       );
     },
-    subG = (m: string, w: string, px: number) =>
+    subG = (mint: string, wallet: string, entryPriceUsd: number) =>
       q({
         type: "SUBSCRIBE_GUARD",
         subscription: {
           type: "SUBSCRIBE_POSITION",
-          wallet: w,
-          mint: m,
+          wallet,
+          mint,
           platform: ad.id,
-          entryPriceUsd: px,
+          entryPriceUsd,
           antiRugEnabled: true,
           trailingStopEnabled: false,
           trailingStopPct: 15,
           slippageBps: slippagePctToBps(s.cfg.slippagePct),
         },
       }),
-    syncG = (on: boolean) => {
+    syncG = (antiRugEnabled: boolean) => {
       const m = s.m,
-        w = s.ws.publicKey;
-      if (m && w && s.ws.unlocked && ((s.pos?.token ?? 0) > 0 || s.bs > 0))
+        w = wPk();
+      m &&
+        w &&
+        ((s.pos?.token ?? 0) > 0 || s.bs > 0) &&
         void send({
           type: "UPDATE_GUARD_LEVELS",
           subscription: {
             type: "UPDATE_POSITION_LEVELS",
             wallet: w,
             mint: m,
-            antiRugEnabled: on,
+            antiRugEnabled,
           },
         }).catch(() => {
-          const px = s.ep ?? s.tk?.priceUsd ?? s.an?.priceUsd ?? 0;
-          if (on && px > 0) void subG(m, w, px);
+          const px = s.ep ?? cPx();
+          antiRugEnabled && px > 0 && void subG(m, w, px);
         });
     },
     trade = async (side: "buy" | "sell", val: number) => {
-      const { m, ws, pos, cfg } = s,
-        w = ws.publicKey,
-        isB = side === "buy";
-      if (!m || !ws.exists || !w || !ws.unlocked || !prefs)
+      const { m, pos, cfg, pp } = s,
+        w = wPk(),
+        isB = side === "buy",
+        isP = !!pp?.enabled;
+      if (!m || (!isP && (!w || !prefs)))
         return fail(
           "Not Ready",
-          !m ? "Open token" : !ws.unlocked ? "Unlock vault" : "Loading",
+          !m ? "Open token" : !s.ws.unlocked ? "Unlock" : "Loading",
         );
       if (!isB && pos && pos.token <= 0 && s.bs <= 0 && s.ep === null)
         return fail("No Position", "0 tokens");
       if (isB && pos && pos.sol < val)
-        return fail("Insufficient SOL", `${pos.sol.toFixed(3)} SOL`);
+        return fail("Insufficient SOL", `${pos.sol.toFixed(4)} SOL`);
       set({ by: `${side}-${val}` });
       try {
-        const b = await send<BuildTxResponse>({
-          type: "API_BUILD_TX",
-          body: {
-            wallet: w,
+        const fill = cPx(),
+          stale = () => dead || s.m !== m,
+          base = {
             mint: m,
             side,
             platform: ad.id,
@@ -226,48 +239,67 @@ export function createHudRuntime(
             slippageBps: slippagePctToBps(cfg.slippagePct),
             priorityFeeLamports: priorityFeeToLamports(cfg.priorityFee),
             jitoTipLamports: cfg.mevProtect
-              ? Math.max(prefs.jitoTipLamports, 100_000)
+              ? Math.max(prefs?.jitoTipLamports ?? 0, 1e5)
               : 0,
-            referralCode: prefs.referralCode,
           },
-        });
-        if (dead || s.m !== m) return;
-        const fb = b.feeBreakdown,
-          sg = await send<SignedTxResult>({
+          act = isB ? `Bought ${val} SOL` : `Sold ${val}%`;
+        let bs = s.bs,
+          ep = s.ep,
+          gPx = fill,
+          to: HudModel["to"];
+        if (isP) {
+          const r = await send<PaperTradeResult>({
+            type: "PAPER_TRADE",
+            ...base,
+            ...(fill > 0 ? { priceUsd: fill } : {}),
+          });
+          if (stale()) return;
+          bs = r.investedSol;
+          ep = r.entryPriceUsd;
+          gPx = r.execPriceUsd;
+          if (pp) s.pp = { ...pp, solBalance: r.solBalance };
+          to = {
+            k: "s",
+            t: `${act} (PAPER)`,
+            d: `$${r.execPriceUsd.toPrecision(3)}`,
+          };
+        } else {
+          const b = await send<BuildTxResponse>({
+            type: "API_BUILD_TX",
+            body: { wallet: w!, ...base, referralCode: prefs!.referralCode },
+          });
+          if (stale()) return;
+          const sg = await send<SignedTxResult>({
             type: "SIGN_AND_SEND_TX",
             requestId: b.requestId,
-            mint: b.mint,
-            side: b.side,
-            platform: b.platform,
-            grossVolumeUsd: fb.grossVolumeUsd,
-            appliedTierBps: fb.appliedTierBps,
-            feeUsd: fb.protocolFeeUsd,
             unsignedTxBase64: b.unsignedTxBase64,
-            mode: b.mode,
           });
-        if (dead || s.m !== m) return;
-        const fill = s.tk?.priceUsd ?? s.an?.priceUsd ?? 0,
-          bs = isB ? s.bs + val : val === 100 ? 0 : s.bs * (1 - val / 100),
-          ep = isB
-            ? fill > 0
+          if (stale()) return;
+          const all = !isB && val === 100;
+          bs = isB ? s.bs + val : all ? 0 : s.bs * (1 - val / 100);
+          ep = all
+            ? null
+            : isB && fill > 0
               ? s.ep && s.bs > 0
-                ? (s.ep * s.bs + fill * val) / bs
+                ? bs / (s.bs / s.ep + val / fill)
                 : fill
-              : s.ep
-            : val === 100
-              ? null
-              : s.ep,
-          ok = !sg.confirmationPending;
-        if (isB && cfg.antiRugEnabled && fill > 0) void subG(m, w, fill);
-        set({
-          bs,
-          ep,
-          to: {
+              : s.ep;
+          const ok = !sg.confirmationPending;
+          to = {
             k: ok ? "s" : "i",
-            t: `${ok ? (isB ? `Bought ${val} SOL` : `Sold ${val}%`) : "Pending"} (${sg.mode.toUpperCase()})`,
-            d: `${fb.appliedTierBps} bps · Saved $${fb.savedVsPlatformUsd.toFixed(2)} · ${sg.signature.slice(0, 6)}`,
-          },
-        });
+            t: `${ok ? act : "Pending"} (${sg.mode.toUpperCase()})`,
+            d: `${b.feeBreakdown.appliedTierBps}bps · ${sg.signature.slice(0, 6)}`,
+          };
+          clearTimeout(rfT);
+          rfT = setTimeout(() => !stale() && void refreshW(), 2500);
+        }
+        !isP &&
+          isB &&
+          cfg.antiRugEnabled &&
+          w &&
+          gPx > 0 &&
+          void subG(m, w, gPx);
+        set({ bs, ep, to });
         void refreshW();
       } catch (e) {
         fail("Trade", e);
@@ -275,15 +307,25 @@ export function createHudRuntime(
         dead || set({ by: null });
       }
     },
+    svC = (cfg: HudTradeSettings) => {
+      s.cfg = cfg;
+      void saveHudSettings(cfg);
+      renderAll();
+    },
+    svL = (lay: HudLayoutState) => {
+      s.lay = lay;
+      s.col = lay.minimized;
+      void saveHudLayout(lay);
+    },
     setCol = (col: boolean) => {
-      s.lay = { ...s.lay, minimized: col };
-      void saveHudLayout(s.lay);
-      set({ col });
+      svL({ ...s.lay, minimized: col });
+      renderAll();
       col || refreshAux();
     },
-    cr = typeof chrome < "u" ? chrome.runtime : undefined,
-    cpT = (t: string | null) =>
-      t && navigator.clipboard?.writeText(t).catch(() => {}),
+    ch = typeof chrome < "u" ? chrome : undefined,
+    cr = ch?.runtime,
+    rt = cr?.onMessage,
+    stEv = ch?.storage?.onChanged,
     view = createHudView(sr, {
       col: setCol,
       cls() {
@@ -291,31 +333,52 @@ export function createHudRuntime(
         void q({ type: "CLOSE_HUD" });
         opts.onRequestClose?.();
       },
-      cp: () => cpT(s.m),
-      cpW: () => cpT(s.ws.publicKey),
+      cp: () =>
+        s.ws.publicKey &&
+        void navigator.clipboard?.writeText(s.ws.publicKey).catch(() => {}),
       trd: (side, v) => void trade(side, v),
       ar: () => {
         const next = !s.cfg.antiRugEnabled;
-        s.cfg = { ...s.cfg, antiRugEnabled: next };
-        void saveHudSettings(s.cfg);
-        renderAll();
+        svC({ ...s.cfg, antiRugEnabled: next });
         void syncG(next);
       },
-      saveCfg: (cfg: HudTradeSettings) => {
-        s.cfg = cfg;
-        void saveHudSettings(cfg);
-        renderAll();
-      },
-      saveLay: (lay: HudLayoutState) => {
-        s.lay = lay;
-        s.col = lay.minimized;
-        void saveHudLayout(lay);
-      },
+      saveCfg: svC,
+      saveLay: svL,
+      findChart: () => ad.findChartContainer?.(dc) ?? null,
       dto: () => set({ to: null }),
     }),
+    syncTitlePx = () => {
+      const t = dc.title;
+      if (!visOk() || !s.m || t === lastT) return;
+      lastT = t;
+      const m = t.match(/\$(\d+(?:\.\d+)?)([₀-₉]+)?(\d*)([KMB])?/i);
+      if (!m) return;
+      const u = m[4]?.toUpperCase(),
+        v = m[2]
+          ? +`0.${"0".repeat(Math.min(18, +m[2].replace(/./g, (c) => `${c.charCodeAt(0) - 8320}`)))}${m[3] || 0}`
+          : +m[1]! * 1e3 ** (u ? "KMB".indexOf(u) + 1 : 0),
+        an = s.an,
+        ap = an?.priceUsd,
+        r = s.ep || ap || 0,
+        e = an?.marketCapUsd && ap ? (v * ap) / an.marketCapUsd : 0,
+        ok = (x: number) => r > 0 && x / r >= 0.05 && x / r <= 20,
+        px = ok(v) ? v : ok(e) ? e : 0;
+      if (px > 0 && px !== s.lpx) {
+        s = { ...s, lpx: px };
+        view.patchLive!(s);
+      }
+    },
     onKey = (e: Event) => {
-      const k = e as KeyboardEvent;
-      if (k.altKey && k.key.toLowerCase() === "g") {
+      const k = e as KeyboardEvent,
+        tg = (k.composedPath?.()[0] ?? k.target) as HTMLElement | null;
+      if (
+        k.altKey &&
+        !k.ctrlKey &&
+        !k.metaKey &&
+        k.key.toLowerCase() === "g" &&
+        !tg?.isContentEditable &&
+        !/INPUT|TEXTAREA|SELECT/.test(tg?.tagName ?? "")
+      ) {
         k.preventDefault();
         if (!s.vis) {
           opts.onOpen?.();
@@ -324,10 +387,11 @@ export function createHudRuntime(
         } else setCol(!s.col);
       }
     },
+    rAn = () => visOk() && s.m && void loadAn(s.m, true),
     onVis = () => {
       if (visOk()) {
         refreshAux();
-        s.m && void loadAn(s.m, false, true);
+        rAn();
       }
     },
     rEv = (on: boolean) => {
@@ -346,46 +410,42 @@ export function createHudRuntime(
         !isHudGuardEventBroadcast(msg)
       )
         return;
-      const xe = msg.execution as GuardExecution | undefined;
+      const xe = msg.execution as GuardExecution | undefined,
+        ev = msg.event,
+        same = Boolean(s.m && "mint" in ev && ev.mint === s.m);
       if (
         xe &&
-        !(
-          /^(signed|failed|locked)$/.test(xe.status) &&
-          /^(mock|live)$/.test(xe.mode)
-        )
+        !/^(signed|failed|locked)\|(mock|live)$/.test(`${xe.status}|${xe.mode}`)
       )
         return;
-      const ev = msg.event,
-        t = ev.type,
-        m = s.m;
       if (
-        t === "PRICE_TICK" &&
-        m &&
-        ev.mint === m &&
+        ev.type === "PRICE_TICK" &&
+        same &&
         [ev.priceUsd, ev.pnlPct, ev.devHoldingPct].every(isN)
-      )
-        set({ tk: ev as GuardPriceTickEvent });
-      else if (
-        (t === "EXECUTE_AUTO_EXIT" || t === "FIRE_ARMED_EXIT") &&
-        m &&
-        ev.mint === m &&
+      ) {
+        s = { ...s, tk: ev as GuardPriceTickEvent, lpx: undefined };
+        view.patchLive!(s);
+      } else if (
+        (ev.type === "EXECUTE_AUTO_EXIT" || ev.type === "FIRE_ARMED_EXIT") &&
+        same &&
         typeof ev.reason === "string" &&
         isN(ev.currentPriceUsd)
       ) {
-        const ok = xe?.status === "signed";
+        const st = xe?.status,
+          ok = st === "signed";
         set({
           col: false,
           ex: ev as ExitAlertEvent,
           xe,
           to: {
             k: ok ? "s" : "e",
-            t: `Auto-Exit ${ok ? `Signed (${ev.reason})` : xe?.status === "locked" ? "Locked" : "Failed"}`,
+            t: `Auto-Exit ${st ? st[0]!.toUpperCase() + st.slice(1) : "Failed"}${ok ? ` (${ev.reason})` : ""}`,
             d: ok
-              ? `Signed ${t === "FIRE_ARMED_EXIT" ? 100 : ev.sellPct}% @ $${ev.currentPriceUsd}`
-              : (xe?.error ?? "Not signed"),
+              ? `Signed ${ev.type === "FIRE_ARMED_EXIT" ? 100 : ev.sellPct}% @ $${ev.currentPriceUsd}`
+              : (xe?.error ?? "Err"),
           },
         });
-      } else if (t === "GUARD_WARNING" && (!ev.mint || ev.mint === m))
+      } else if (ev.type === "GUARD_WARNING" && (!ev.mint || same))
         set({ to: { k: "e", t: `Guard (${ev.code})`, d: ev.message } });
     },
     onSt = (
@@ -393,37 +453,49 @@ export function createHudRuntime(
       area: string,
     ) => {
       if (dead || area !== "local") return;
+      const g = (k: string) => changes[k]?.newValue;
       if (HUD_SETTINGS_KEY in changes)
-        set({ cfg: sanitizeHudSettings(changes[HUD_SETTINGS_KEY]?.newValue) });
+        set({ cfg: sanitizeHudSettings(g(HUD_SETTINGS_KEY)) });
       if (HUD_LAYOUT_KEY in changes) {
-        const nL = sanitizeHudLayout(changes[HUD_LAYOUT_KEY]?.newValue),
-          rst = nL.resetNonce !== undefined && nL.resetNonce !== lastRst;
+        let nL = sanitizeHudLayout(g(HUD_LAYOUT_KEY));
+        const rst = !!nL.resetNonce && nL.resetNonce !== lastRst;
         if (rst) {
           lastRst = nL.resetNonce!;
           opts.onOpen?.();
+          nL = { ...nL, minimized: false };
         }
-        const lay = rst ? { ...nL, minimized: false } : nL;
-        view.applyLayout?.(lay);
-        set({ ...(rst ? { vis: true } : {}), col: lay.minimized, lay });
-        if (rst) refreshAux();
+        view.applyLayout?.(nL);
+        set({ ...(rst ? { vis: true } : {}), col: nL.minimized, lay: nL });
+        rst && refreshAux();
+      }
+      if (PAPER_STORAGE_KEY in changes) {
+        const nv = g(PAPER_STORAGE_KEY) as PaperStateSnapshot | undefined,
+          en = !!nv?.enabled;
+        set({
+          pp: nv ? { ...nv, enabled: en } : null,
+          ...(en !== !!s.pp?.enabled ? { bs: 0, ep: null, pos: null } : {}),
+        });
+        void refreshW();
       }
     };
 
-  const rt = cr?.onMessage,
-    stEv = typeof chrome < "u" ? chrome.storage?.onChanged : undefined;
-  void Promise.all([loadHudSettings(), loadHudLayout()]).then(([cfg, lay]) => {
+  void Promise.all([
+    loadHudSettings(),
+    loadHudLayout(),
+    q<PaperStateSnapshot>({ type: "GET_PAPER_STATE" }),
+  ]).then(([cfg, lay, pp]) => {
     if (dead) return;
     lastRst = lay.resetNonce ?? 0;
     view.applyLayout?.(lay);
-    set({ cfg, lay, col: lay.minimized });
+    set({ cfg, lay, col: lay.minimized, pp: pp ?? null });
     if (!lay.minimized) refreshAux();
   });
 
-  const auxT = setInterval(refreshAux, 8e3),
-    scanT = setInterval(
-      () => visOk() && s.m && void loadAn(s.m, false, true),
-      15e3,
-    );
+  const ivs = [
+    setInterval(refreshAux, 5e3),
+    setInterval(rAn, 8e3),
+    setInterval(syncTitlePx, 250),
+  ];
   rEv(true);
   renderAll();
   refreshAux();
@@ -433,11 +505,9 @@ export function createHudRuntime(
     setMint(next) {
       if (!dead && next !== s.m) {
         seq++;
+        lastT = "";
         clearTimeout(debT);
-        set({
-          ...EMPTY,
-          m: next,
-        });
+        set({ ...EMPTY, m: next });
         if (next) {
           sched(next);
           void refreshW();
@@ -455,14 +525,13 @@ export function createHudRuntime(
       if (dead) return;
       dead = true;
       seq++;
-      clearTimeout(debT);
-      clearInterval(auxT);
-      clearInterval(scanT);
+      [debT, rfT].map(clearTimeout);
+      ivs.map(clearInterval);
       rEv(false);
       view.destroy();
       stopHost();
       host.remove();
-      if (de.dataset.vh === tok) delete de.dataset.vh;
+      if (gt.__vhTok === tok) delete gt.__vhTok;
     },
   };
   stopHost = maintainHudHost(host, tok, () => ctrl.destroy());

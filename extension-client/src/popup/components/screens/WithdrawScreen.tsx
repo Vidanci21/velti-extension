@@ -22,11 +22,13 @@ export interface WithdrawScreenProps {
   readonly pendingBuild: BuildSolanaTransferResponse | null;
   readonly lastTxUrl: string | null;
   readonly busy: boolean;
+  readonly paperEnabled?: boolean;
   readonly soundEffects: boolean;
   readonly language: VeltiLanguage;
   readonly errorMsg: string | null;
   readonly noticeMsg: string | null;
   readonly onBack: () => void;
+  readonly onSwitchToLive?: () => void;
   readonly onChangeAsset: (assetId: string) => void;
   readonly onChangeRecipient: (value: string) => void;
   readonly onChangeAmount: (value: string) => void;
@@ -44,30 +46,14 @@ interface SelectableAsset {
   readonly priceUsd: number;
 }
 
-const FALLBACK_ASSETS: readonly SelectableAsset[] = [
+const EMPTY_SOL_ASSET: readonly SelectableAsset[] = [
   {
     id: "native",
     symbol: "SOL",
     name: "Solana",
     isNative: true,
-    available: 14.82,
-    priceUsd: 150,
-  },
-  {
-    id: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-    symbol: "USDC",
-    name: "USDC",
-    isNative: false,
-    available: 422.2,
-    priceUsd: 1,
-  },
-  {
-    id: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-    symbol: "USDT",
-    name: "USDT",
-    isNative: false,
-    available: 200.0,
-    priceUsd: 1,
+    available: 0,
+    priceUsd: 0,
   },
 ];
 
@@ -86,11 +72,13 @@ export function WithdrawScreen({
   pendingBuild,
   lastTxUrl,
   busy,
+  paperEnabled = false,
   soundEffects,
   language,
   errorMsg,
   noticeMsg,
   onBack,
+  onSwitchToLive,
   onChangeAsset,
   onChangeRecipient,
   onChangeAmount,
@@ -104,16 +92,17 @@ export function WithdrawScreen({
   const isRu = language === "RU";
 
   const options = useMemo<readonly SelectableAsset[]>(() => {
-    if (balances.length === 0) return FALLBACK_ASSETS;
+    if (balances.length === 0) return EMPTY_SOL_ASSET;
     return balances.map((b) => {
       const available = Number.parseFloat(b.uiBalance) || 0;
       const priceUsd =
         b.priceUsd ??
         (available > 0 && b.valueUsd
           ? b.valueUsd / available
-          : b.isNative
-            ? 150
-            : 1);
+          : b.symbol.toUpperCase() === "USDC" ||
+              b.symbol.toUpperCase() === "USDT"
+            ? 1
+            : 0);
       return {
         id: b.isNative ? "native" : (b.address ?? b.symbol),
         symbol: b.symbol.toUpperCase(),
@@ -158,12 +147,12 @@ export function WithdrawScreen({
       ratio === 1
         ? Math.max(0, currentAsset.available - reserve)
         : currentAsset.available * ratio;
+    const factor = raw >= 1 ? 100 : 10_000;
+    const floored = Math.floor(raw * factor) / factor;
     const formatted =
-      raw >= 100
-        ? raw.toFixed(2)
-        : raw >= 1
-          ? raw.toFixed(2)
-          : raw.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+      floored >= 1
+        ? floored.toFixed(2)
+        : floored.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
     onChangeAmount(formatted || "0");
   };
 
@@ -191,6 +180,25 @@ export function WithdrawScreen({
 
         <main className="v-withdraw-body">
           <div className="v-withdraw-stack">
+            {paperEnabled ? (
+              <div className="v-error-box" role="status">
+                <div>
+                  {isRu
+                    ? "Активен Paper Trading — виртуальный SOL нельзя вывести в блокчейн."
+                    : "Paper Trading is active — virtual balances cannot be withdrawn on-chain."}
+                </div>
+                {onSwitchToLive ? (
+                  <button
+                    type="button"
+                    className="v-text-link"
+                    style={{ marginTop: 6 }}
+                    onClick={onSwitchToLive}
+                  >
+                    {isRu ? "Перейти в Live Mode" : "Switch to Live Mode"}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             {/* Asset Selector Dropdown */}
             <div className="v-asset-dropdown-wrap">
               <button
@@ -340,7 +348,10 @@ export function WithdrawScreen({
                   className="v-amount-card-input"
                   value={amount}
                   onChange={(e) => {
-                    const v = e.target.value.replace(/[^0-9.]/g, "");
+                    const cleaned = e.target.value.replace(/[^0-9.]/g, "");
+                    const [head = "", ...rest] = cleaned.split(".");
+                    const v =
+                      rest.length > 0 ? `${head}.${rest.join("")}` : head;
                     setActivePreset(null);
                     onChangeAmount(v);
                   }}
@@ -411,7 +422,7 @@ export function WithdrawScreen({
           </div>
 
           {/* Pending build confirmation OR primary Send CTA */}
-          {pendingBuild ? (
+          {pendingBuild && !paperEnabled ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <button
                 type="button"
@@ -436,14 +447,20 @@ export function WithdrawScreen({
             <button
               type="button"
               className="v-btn-primary"
-              disabled={busy || !recipientValid || !amountValid}
+              disabled={paperEnabled || busy || !recipientValid || !amountValid}
               onClick={() => {
                 unlockVeltiAudio();
                 playMechanicalClick(soundEffects, "key");
                 onBuildTransfer();
               }}
             >
-              {busy ? "Preparing..." : ctaLabel}
+              {paperEnabled
+                ? isRu
+                  ? "Недоступно в Paper Mode"
+                  : "Disabled in Paper Mode"
+                : busy
+                  ? "Preparing..."
+                  : ctaLabel}
             </button>
           )}
         </main>

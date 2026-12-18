@@ -1,5 +1,5 @@
 /**
- * Axiom Guard v2 — Pure Solana-Only Constants & Enums
+ * Velti v2 — Pure Solana-Only Constants & Enums
  * Zero runtime imports. Safe for ultra-light Content Script (<30 KB) and Service Worker.
  */
 

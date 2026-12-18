@@ -27,12 +27,18 @@ import {
 import {
   type GuardExecution,
   isHudGuardEventBroadcast,
+  isHudSessionStateBroadcast,
+  PAPER_STORAGE_KEY,
+  type PaperStateSnapshot,
+  type PaperTradeResult,
   type SignedTxResult,
   type WalletStatusData,
 } from "../shared/hudProtocol";
 import {
   type SignedSolanaTransferResult,
   sendPopupMessage,
+  TRADE_HISTORY_STORAGE_KEY,
+  type TradeHistoryEntry,
   type WalletPreferences,
 } from "../shared/popupProtocol";
 import { evaluateVaultPassword } from "../wallet/passwordPolicy";
@@ -47,6 +53,7 @@ import {
 } from "./components/screens/DashboardScreen";
 import { DepositScreen } from "./components/screens/DepositScreen";
 import { FeeTierScreen } from "./components/screens/FeeTierScreen";
+import { HistoryScreen } from "./components/screens/HistoryScreen";
 import { ImportWalletScreen } from "./components/screens/ImportWalletScreen";
 import { RecoveryPhraseScreen } from "./components/screens/RecoveryPhraseScreen";
 import { SettingsScreen } from "./components/screens/SettingsScreen";
@@ -94,6 +101,7 @@ type OnboardingRoute =
 type AppRoute =
   | "dashboard"
   | "fee-tier"
+  | "history"
   | "asset-detail"
   | "deposit"
   | "withdraw"
@@ -122,6 +130,10 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
     null,
   );
   const [balances, setBalances] = useState<ChainBalancesResponse | null>(null);
+  const [paperState, setPaperState] = useState<PaperStateSnapshot | null>(null);
+  const [tradeHistory, setTradeHistory] = useState<
+    readonly TradeHistoryEntry[]
+  >([]);
 
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -166,6 +178,9 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
     undefined,
   );
   const buildSeqRef = useRef(0);
+  const walletPubKeyRef = useRef<string | null>(null);
+  walletPubKeyRef.current =
+    status.unlocked && status.publicKey ? status.publicKey : null;
 
   useEffect(() => {
     let active = true;
@@ -184,6 +199,42 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
         setHudSettings(
           sanitizeHudSettings(changes[HUD_SETTINGS_KEY]?.newValue),
         );
+      }
+      if (PAPER_STORAGE_KEY in changes) {
+        void sendPopupMessage<PaperStateSnapshot>({ type: "GET_PAPER_STATE" })
+          .then((snap) => {
+            if (active && snap) setPaperState(snap);
+          })
+          .catch(() => undefined);
+        const pk = walletPubKeyRef.current;
+        if (pk) {
+          void sendPopupMessage<ChainBalancesResponse>({
+            type: "API_BALANCES",
+            wallet: pk,
+          })
+            .then((res) => {
+              if (active && res && Array.isArray(res.balances))
+                setBalances(res);
+            })
+            .catch(() => undefined);
+          void sendPopupMessage<UserStatsResponse>({
+            type: "API_STATS",
+            wallet: pk,
+          })
+            .then((st) => {
+              if (active && st) setStats(st);
+            })
+            .catch(() => undefined);
+        }
+      }
+      if (TRADE_HISTORY_STORAGE_KEY in changes) {
+        void sendPopupMessage<readonly TradeHistoryEntry[]>({
+          type: "GET_TRADE_HISTORY",
+        })
+          .then((items) => {
+            if (active && Array.isArray(items)) setTradeHistory(items);
+          })
+          .catch(() => undefined);
       }
     };
     const stEv =
@@ -334,11 +385,26 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
               if (res && Array.isArray(res.balances)) setBalances(res);
             })
             .catch(() => undefined),
+          sendPopupMessage<PaperStateSnapshot>({
+            type: "GET_PAPER_STATE",
+          })
+            .then((snap) => {
+              if (snap) setPaperState(snap);
+            })
+            .catch(() => undefined),
+          sendPopupMessage<readonly TradeHistoryEntry[]>({
+            type: "GET_TRADE_HISTORY",
+          })
+            .then((items) => {
+              if (Array.isArray(items)) setTradeHistory(items);
+            })
+            .catch(() => undefined),
         ]);
       } else {
         setPreferences(null);
         setStats(null);
         setBalances(null);
+        setTradeHistory([]);
       }
     } catch (err) {
       setErrorMsg(
@@ -363,12 +429,28 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
   useEffect(() => {
     if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) return;
     const onMsg = (msg: unknown, sender: chrome.runtime.MessageSender) => {
-      if (
-        sender.id !== chrome.runtime.id ||
-        sender.tab ||
-        !isHudGuardEventBroadcast(msg)
-      )
+      if (sender.id !== chrome.runtime.id || sender.tab) return;
+      if (isHudSessionStateBroadcast(msg)) {
+        setStatus((prev) => ({
+          ...prev,
+          unlocked: msg.unlocked,
+          hudActive: msg.hudActive,
+          ...(msg.hudActive ? {} : { activeHudTabId: null }),
+        }));
+        if (!msg.unlocked) {
+          setRevealedSecret(null);
+          setExportPassword("");
+          setExportKind(null);
+          setCreatedMnemonic(null);
+          setBalances(null);
+          setStats(null);
+          setTradeHistory([]);
+          setPendingBuild(null);
+          setActiveAlert(null);
+        }
         return;
+      }
+      if (!isHudGuardEventBroadcast(msg)) return;
       const ev = msg.event;
       if (ev.type === "PRICE_TICK") {
         setTicksByMint((p) => ({ ...p, [ev.mint]: ev as GuardPriceTickEvent }));
@@ -550,6 +632,9 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
           status.hudActive && status.activeHudTabId === tab.id,
         );
         if (!open) {
+          await chrome.storage?.local
+            ?.set({ velti_hud_dismissed_v1: false })
+            .catch(() => {});
           const lay = await loadHudLayout();
           await saveHudLayout({
             ...lay,
@@ -582,6 +667,11 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
 
   const handleBuildTransfer = () => {
     if (!status.publicKey) return;
+    if (paperState?.enabled) {
+      return setErrorMsg(
+        "Withdrawals are disabled in Paper Trading mode. Switch to Live Mode first.",
+      );
+    }
     const recipient = sendRecipient.trim();
     if (!isValidSolanaPublicKey(recipient))
       return setErrorMsg("Enter a valid Solana recipient address.");
@@ -612,6 +702,12 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
 
   const handleConfirmTransfer = () => {
     if (!pendingBuild) return;
+    if (paperState?.enabled) {
+      setPendingBuild(null);
+      return setErrorMsg(
+        "Withdrawals are disabled in Paper Trading mode. Switch to Live Mode first.",
+      );
+    }
     const reqId = pendingBuild.requestId;
     void runAction(async () => {
       const res = await sendPopupMessage<SignedSolanaTransferResult>({
@@ -634,6 +730,24 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
   ) => {
     if (!status.publicKey || !isValidSolanaPublicKey(mint)) return;
     void runAction(async () => {
+      if (paperState?.enabled) {
+        const paperRes = await sendPopupMessage<PaperTradeResult>({
+          type: "PAPER_TRADE",
+          mint,
+          side: "sell",
+          platform,
+          sellPct: 100,
+          slippageBps: preferences?.slippageBps ?? 1500,
+          priorityFeeLamports: preferences?.priorityFeeLamports ?? 0,
+          jitoTipLamports: preferences?.jitoTipLamports ?? 0,
+        });
+        if (activeAlert?.mint === mint) setActiveAlert(null);
+        setNoticeMsg(
+          `Paper Emergency Exit 100% executed (${shorten(paperRes.signature, 6, 4)})`,
+        );
+        await refreshAll();
+        return;
+      }
       const built = await sendPopupMessage<BuildTxResponse>({
         type: "API_BUILD_TX",
         body: {
@@ -693,6 +807,44 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
       setRevealedSecret(secret);
       setExportPassword("");
     }, "Incorrect password for secret export.");
+  };
+
+  const handleSavePaperConfig = (patch: {
+    readonly enabled: boolean;
+    readonly startingSol?: number;
+    readonly reset?: boolean;
+  }) => {
+    void runAction(async () => {
+      const next = await sendPopupMessage<PaperStateSnapshot>({
+        type: "SET_PAPER_CONFIG",
+        ...patch,
+      });
+      setPaperState(next);
+      if (status.unlocked && status.publicKey) {
+        const [balRes, statsRes] = await Promise.all([
+          sendPopupMessage<ChainBalancesResponse>({
+            type: "API_BALANCES",
+            wallet: status.publicKey,
+          }).catch(() => undefined),
+          sendPopupMessage<UserStatsResponse>({
+            type: "API_STATS",
+            wallet: status.publicKey,
+          }).catch(() => undefined),
+        ]);
+        if (balRes && Array.isArray(balRes.balances)) setBalances(balRes);
+        if (statsRes) setStats(statsRes);
+      }
+    }, "Unable to update paper trading settings");
+  };
+
+  const handleClearHistory = (mode?: "paper" | "live") => {
+    void runAction(async () => {
+      const next = await sendPopupMessage<readonly TradeHistoryEntry[]>({
+        type: "CLEAR_TRADE_HISTORY",
+        ...(mode ? { mode } : {}),
+      });
+      if (Array.isArray(next)) setTradeHistory(next);
+    }, "Unable to clear trade history");
   };
 
   const handleResetHudPosition = () => {
@@ -836,7 +988,22 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
         <FeeTierScreen
           stats={stats}
           language={uiSettings.language}
+          paperEnabled={Boolean(paperState?.enabled)}
+          onSwitchToLive={() => handleSavePaperConfig({ enabled: false })}
           onBack={goBackToDashboard}
+        />
+      );
+    }
+
+    if (appRoute === "history") {
+      return (
+        <HistoryScreen
+          trades={tradeHistory}
+          paperEnabled={Boolean(paperState?.enabled)}
+          soundEffects={uiSettings.soundEffects}
+          language={uiSettings.language}
+          onBack={goBackToDashboard}
+          onClearHistory={handleClearHistory}
         />
       );
     }
@@ -879,11 +1046,18 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
           pendingBuild={pendingBuild}
           lastTxUrl={lastTxUrl}
           busy={busy}
+          paperEnabled={Boolean(paperState?.enabled)}
           soundEffects={uiSettings.soundEffects}
           language={uiSettings.language}
           errorMsg={errorMsg}
           noticeMsg={noticeMsg}
           onBack={goBackToDashboard}
+          onSwitchToLive={() =>
+            handleSavePaperConfig({
+              enabled: false,
+              startingSol: paperState?.startingSol,
+            })
+          }
           onChangeAsset={setSendAsset}
           onChangeRecipient={(v) => {
             setErrorMsg(null);
@@ -907,6 +1081,7 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
           preferences={preferences}
           uiSettings={uiSettings}
           hudSettings={hudSettings}
+          paperState={paperState}
           busy={busy}
           exportKind={exportKind}
           exportPassword={exportPassword}
@@ -929,6 +1104,7 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
             }
           }}
           onResetHudPosition={handleResetHudPosition}
+          onSavePaperConfig={handleSavePaperConfig}
           onToggleHud={handleToggleHud}
           onChangeExportKind={setExportKind}
           onChangeExportPassword={setExportPassword}
@@ -978,6 +1154,11 @@ export function Popup({ onImportWallet }: PopupProps = {}): React.ReactElement {
           setNoticeMsg(null);
           if (assetId) setSendAsset(assetId);
           setAppRoute("withdraw");
+        }}
+        onOpenHistory={() => {
+          setErrorMsg(null);
+          setNoticeMsg(null);
+          setAppRoute("history");
         }}
         onOpenFeeTier={() => {
           setErrorMsg(null);

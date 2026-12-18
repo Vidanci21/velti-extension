@@ -19,6 +19,8 @@ import { ArrowLeftIcon } from "../Icons";
 export interface FeeTierScreenProps {
   readonly stats: UserStatsResponse | null;
   readonly language: VeltiLanguage;
+  readonly paperEnabled?: boolean;
+  readonly onSwitchToLive?: () => void;
   readonly onBack: () => void;
 }
 
@@ -42,10 +44,12 @@ const formatCompactThreshold = (val: number): string => {
 export function FeeTierScreen({
   stats,
   language,
+  paperEnabled = false,
+  onSwitchToLive,
   onBack,
 }: FeeTierScreenProps): React.ReactElement {
   const isRu = language === "RU";
-  const volumeUsd = stats?.cumulativeVolumeUsd ?? 42_500;
+  const volumeUsd = stats?.cumulativeVolumeUsd ?? 0;
   const activeTier = stats?.currentTier ?? getTierForVolume(volumeUsd);
   const feeBps = activeTier.bps;
   const feePct = `${(feeBps / 100).toFixed(2)}%`;
@@ -60,8 +64,13 @@ export function FeeTierScreen({
     FEE_TIER_CONFIGS.find((t) => t.minVolumeUsd > volumeUsd) ?? null;
 
   const ratio =
-    nextTier === null ? 1 : Math.max(0.08, Math.min(1, volumeUsd / whaleMin));
-  const litTicks = Math.max(2, Math.round(ratio * GAUGE_TICKS.length));
+    nextTier === null
+      ? 1
+      : volumeUsd > 0
+        ? Math.max(0.08, Math.min(1, volumeUsd / whaleMin))
+        : 0;
+  const litTicks =
+    volumeUsd > 0 ? Math.max(1, Math.round(ratio * GAUGE_TICKS.length)) : 0;
 
   const remainingToNext = nextTier
     ? Math.max(0, nextTier.minVolumeUsd - volumeUsd)
@@ -126,6 +135,34 @@ export function FeeTierScreen({
               </span>
             </div>
           </div>
+
+          {paperEnabled ? (
+            <div className="v-paper-cta" data-testid="paper-savings-banner">
+              <div className="v-paper-cta-copy">
+                <div className="v-paper-cta-title">
+                  {isRu ? "Экономия в Paper Trading" : "Paper Trading Savings"}
+                </div>
+                <div className="v-paper-cta-sub">
+                  {savedUsd > 0
+                    ? isRu
+                      ? `Вы бы сэкономили ${formatUsdExact(savedUsd)} на комиссиях против стандартных терминалов (0.95%–1.00%).`
+                      : `You would have saved ${formatUsdExact(savedUsd)} in fees vs standard 0.95%–1.00% terminals.`
+                    : isRu
+                      ? "Торгуйте в Paper-режиме — здесь считается реальная экономия на комиссиях Velti."
+                      : "Trade in Paper Mode to see your real Velti fee savings vs 0.95%–1.00% terminals."}
+                </div>
+              </div>
+              {onSwitchToLive ? (
+                <button
+                  type="button"
+                  className="v-btn-compact-orange"
+                  onClick={onSwitchToLive}
+                >
+                  {isRu ? "Перейти в Live" : "Switch to Live"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
           {/* Full-width 26-tick segmented progress gauge */}
           <div className="v-fee-gauge-block">

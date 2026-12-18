@@ -1,5 +1,5 @@
 import type React from "react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type {
   ChainBalancesResponse,
   TokenBalanceItem,
@@ -69,50 +69,10 @@ export interface DashboardScreenProps {
   readonly onOpenSettings: () => void;
   readonly onOpenDeposit: () => void;
   readonly onOpenWithdraw: (assetId?: string) => void;
+  readonly onOpenHistory: () => void;
   readonly onOpenFeeTier: () => void;
   readonly onSelectAsset: (asset: DashboardAssetItem) => void;
 }
-
-const DEFAULT_FALLBACK_ASSETS: readonly DashboardAssetItem[] = [
-  {
-    id: "native",
-    symbol: "SOL",
-    name: "Solana",
-    isNative: true,
-    uiBalance: "14.82",
-    numericBalance: 14.82,
-    priceUsd: 150,
-    valueUsd: 2223.0,
-    change24hPct: 4.2,
-    verified: true,
-  },
-  {
-    id: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-    symbol: "USDC",
-    name: "USDC",
-    address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-    isNative: false,
-    uiBalance: "422.20",
-    numericBalance: 422.2,
-    priceUsd: 1,
-    valueUsd: 422.2,
-    change24hPct: 0.0,
-    verified: true,
-  },
-  {
-    id: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-    symbol: "USDT",
-    name: "USDT",
-    address: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-    isNative: false,
-    uiBalance: "200.00",
-    numericBalance: 200,
-    priceUsd: 1,
-    valueUsd: 200.0,
-    change24hPct: -0.1,
-    verified: true,
-  },
-];
 
 const VERNIER_TICKS = Array.from({ length: 28 }, (_, i) => i);
 
@@ -139,12 +99,6 @@ const formatDelta = (pct: number): string => {
   return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
 };
 
-const DEFAULT_24H_BY_SYMBOL: Readonly<Record<string, number>> = {
-  SOL: 4.2,
-  USDC: 0.0,
-  USDT: -0.1,
-};
-
 function mapTokenItem(item: TokenBalanceItem): DashboardAssetItem {
   const sym = item.symbol.toUpperCase();
   const numericBalance = Number.parseFloat(item.uiBalance) || 0;
@@ -153,11 +107,9 @@ function mapTokenItem(item: TokenBalanceItem): DashboardAssetItem {
     item.priceUsd ??
     (numericBalance > 0
       ? valueUsd / numericBalance
-      : sym === "SOL"
-        ? 150
-        : sym === "USDC" || sym === "USDT"
-          ? 1
-          : 0);
+      : sym === "USDC" || sym === "USDT"
+        ? 1
+        : 0);
   const displayName =
     sym === "SOL"
       ? "Solana"
@@ -176,7 +128,7 @@ function mapTokenItem(item: TokenBalanceItem): DashboardAssetItem {
     numericBalance,
     priceUsd,
     valueUsd,
-    change24hPct: DEFAULT_24H_BY_SYMBOL[sym] ?? 0,
+    change24hPct: 0,
     verified: sym === "SOL" || sym === "USDC" || sym === "USDT",
   };
 }
@@ -202,21 +154,19 @@ export function DashboardScreen({
   onOpenSettings,
   onOpenDeposit,
   onOpenWithdraw,
+  onOpenHistory,
   onOpenFeeTier,
   onSelectAsset,
 }: DashboardScreenProps): React.ReactElement {
-  const [historyOpen, setHistoryOpen] = useState(false);
-
   const assets = useMemo<readonly DashboardAssetItem[]>(() => {
     if (!balances || balances.balances.length === 0) {
-      return DEFAULT_FALLBACK_ASSETS;
+      return [];
     }
     return balances.balances.map(mapTokenItem);
   }, [balances]);
 
   const solAsset = assets.find((a) => a.isNative || a.symbol === "SOL");
-  const solPriceUsd =
-    solAsset && solAsset.priceUsd > 0 ? solAsset.priceUsd : 150;
+  const solPriceUsd = solAsset && solAsset.priceUsd > 0 ? solAsset.priceUsd : 0;
 
   const totalUsd = useMemo(() => {
     if (balances && typeof balances.totalUsd === "number") {
@@ -229,11 +179,13 @@ export function DashboardScreen({
     if (balances && solAsset && assets.length === 1) {
       return solAsset.numericBalance;
     }
-    return solPriceUsd > 0 ? totalUsd / solPriceUsd : 0;
+    return solPriceUsd > 0
+      ? totalUsd / solPriceUsd
+      : (solAsset?.numericBalance ?? 0);
   }, [balances, solAsset, assets.length, solPriceUsd, totalUsd]);
 
   // Tier progress & saved calculations
-  const volumeUsd = stats?.cumulativeVolumeUsd ?? 42_500;
+  const volumeUsd = stats?.cumulativeVolumeUsd ?? 0;
   const activeTier = stats?.currentTier ?? getTierForVolume(volumeUsd);
   const feeBps = activeTier.bps;
   const feePctStr = `${(feeBps / 100).toFixed(2)}%`;
@@ -242,7 +194,8 @@ export function DashboardScreen({
     Number(((volumeUsd * (100 - feeBps)) / 10_000).toFixed(2));
   const whaleVolume =
     FEE_TIER_CONFIGS[FEE_TIER_CONFIGS.length - 1]?.minVolumeUsd ?? 100_000;
-  const progressRatio = Math.max(0.08, Math.min(1, volumeUsd / whaleVolume));
+  const progressRatio =
+    volumeUsd > 0 ? Math.max(0.08, Math.min(1, volumeUsd / whaleVolume)) : 0;
   const litVernierCount = Math.round(progressRatio * VERNIER_TICKS.length);
 
   const isRu = language === "RU";
@@ -358,10 +311,9 @@ export function DashboardScreen({
             <button
               type="button"
               className="v-btn-secondary v-history-btn"
-              onClick={withClick(() => setHistoryOpen((v) => !v))}
+              onClick={withClick(onOpenHistory)}
               aria-label="History"
-              aria-expanded={historyOpen}
-              title={isRu ? "История" : "History"}
+              title={isRu ? "История сделок" : "Trade History"}
             >
               <HistoryIcon size={16} />
             </button>
@@ -415,21 +367,17 @@ export function DashboardScreen({
             </div>
           ) : null}
 
-          {historyOpen ? (
-            <div className="v-status-toast" role="status">
-              {isRu
-                ? "История транзакций синхронизируется с Solana RPC."
-                : "Recent Solana transfer & swap receipts appear here once executed."}
-            </div>
-          ) : null}
-
           {/* Phantom-Style Asset List (flex: 1; overflow-y: auto) */}
           <section className="v-asset-list" aria-label="Token balances">
             {assets.map((asset) => {
               const displayValue =
                 currencyMode === "USD"
                   ? formatUsd(asset.valueUsd)
-                  : `${(asset.valueUsd / solPriceUsd).toFixed(2)} SOL`;
+                  : asset.isNative
+                    ? `${asset.numericBalance.toFixed(2)} SOL`
+                    : solPriceUsd > 0
+                      ? `${(asset.valueUsd / solPriceUsd).toFixed(2)} SOL`
+                      : "0.00 SOL";
               const deltaClass =
                 asset.change24hPct > 0.05
                   ? "v-delta-up"

@@ -183,7 +183,6 @@ function FloatingDockPreview(): React.ReactElement {
   const collapsedHostRef = useRef<HTMLDivElement | null>(null);
   const [buySol, setBuySol] = useState(1);
   const [antiRug, setAntiRug] = useState(true);
-  const [trailing, setTrailing] = useState(false);
   const [hudCfg, setHudCfg] = useState<HudTradeSettings>(DEFAULT_HUD_SETTINGS);
 
   useEffect(() => {
@@ -206,9 +205,6 @@ function FloatingDockPreview(): React.ReactElement {
           if (side === "buy") setBuySol(v);
         },
         ar: () => setAntiRug((v) => !v),
-        tr: () => setTrailing((v) => !v),
-        lv: () => {},
-        sim: () => {},
         dto: () => {},
         saveCfg: (next) => setHudCfg(next),
       });
@@ -232,7 +228,7 @@ function FloatingDockPreview(): React.ReactElement {
         },
         st: DEMO_STATS,
         ar: antiRug,
-        tr: trailing,
+        tr: false,
         sl: 15,
         tp: 50,
         slU: 2.41,
@@ -279,7 +275,7 @@ function FloatingDockPreview(): React.ReactElement {
       unsub1();
       unsub2();
     };
-  }, [buySol, antiRug, trailing, hudCfg]);
+  }, [buySol, antiRug, hudCfg]);
 
   return (
     <div
@@ -451,6 +447,7 @@ export function PreviewApp(): React.ReactElement {
               if (assetId) setSelectedAsset(assetId);
               setActive("05");
             }}
+            onOpenHistory={() => setNotice("Trade History")}
             onOpenFeeTier={() => setActive("03a")}
             onSelectAsset={(asset) => {
               setDetailAsset(asset);

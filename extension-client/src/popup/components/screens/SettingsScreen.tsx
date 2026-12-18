@@ -9,7 +9,10 @@ import {
   DEFAULT_HUD_SETTINGS,
   type HudTradeSettings,
 } from "../../../shared/hudConfig";
-import type { WalletStatusData } from "../../../shared/hudProtocol";
+import type {
+  PaperStateSnapshot,
+  WalletStatusData,
+} from "../../../shared/hudProtocol";
 import type { WalletPreferences } from "../../../shared/popupProtocol";
 import { playMechanicalClick, unlockVeltiAudio } from "../../utils/soundEngine";
 import type {
@@ -32,6 +35,7 @@ export interface SettingsScreenProps {
   readonly preferences: WalletPreferences | null;
   readonly uiSettings: VeltiUiSettings;
   readonly hudSettings?: HudTradeSettings;
+  readonly paperState?: PaperStateSnapshot | null;
   readonly busy: boolean;
   readonly exportKind: ExportKind;
   readonly exportPassword: string;
@@ -50,6 +54,11 @@ export interface SettingsScreenProps {
   readonly onSavePrefs: (patch: Partial<WalletPreferences>) => void;
   readonly onUpdateUiSettings: (patch: Partial<VeltiUiSettings>) => void;
   readonly onUpdateHudSettings?: (patch: Partial<HudTradeSettings>) => void;
+  readonly onSavePaperConfig?: (patch: {
+    readonly enabled: boolean;
+    readonly startingSol?: number;
+    readonly reset?: boolean;
+  }) => void;
   readonly onResetHudPosition: () => void;
   readonly onToggleHud: () => void;
   readonly onChangeExportKind: (kind: ExportKind) => void;
@@ -70,12 +79,14 @@ const TEMPO_OPTIONS: readonly {
 
 const AUTO_LOCK_OPTIONS = [5, 15, 30] as const;
 const LANG_OPTIONS: readonly VeltiLanguage[] = ["EN", "RU"];
+const PAPER_SOL_PRESETS = [1, 5, 10, 50] as const;
 
 export function SettingsScreen({
   status,
   preferences,
   uiSettings,
   hudSettings = DEFAULT_HUD_SETTINGS,
+  paperState = null,
   busy,
   exportKind,
   exportPassword,
@@ -90,6 +101,7 @@ export function SettingsScreen({
   onSavePrefs,
   onUpdateUiSettings,
   onUpdateHudSettings,
+  onSavePaperConfig,
   onResetHudPosition,
   onToggleHud,
   onChangeExportKind,
@@ -103,6 +115,22 @@ export function SettingsScreen({
   const [showExportPw, setShowExportPw] = useState(false);
 
   const isRu = uiSettings.language === "RU";
+  const paperEnabled = Boolean(paperState?.enabled);
+  const paperStartingSol = paperState?.startingSol ?? 10;
+  const paperBalanceSol = paperState?.solBalance ?? paperStartingSol;
+  const isCustomPaperStart = !PAPER_SOL_PRESETS.includes(
+    paperStartingSol as 1 | 5 | 10 | 50,
+  );
+
+  const handlePaperCustomBalance = (raw: string) => {
+    const num = Number.parseFloat(raw);
+    if (!Number.isFinite(num) || num < 0.01 || num > 100_000) return;
+    onSavePaperConfig?.({
+      enabled: paperEnabled,
+      startingSol: num,
+      reset: true,
+    });
+  };
   const autoLockMinutes =
     preferences?.autoLockMinutes ?? status.autoLockMinutes ?? 15;
   const slippagePct = hudSettings.slippagePct;
@@ -129,7 +157,7 @@ export function SettingsScreen({
 
   const handleChangeBuyPreset = (idx: 0 | 1 | 2 | 3, raw: string) => {
     const num = Number.parseFloat(raw);
-    if (!Number.isFinite(num) || num <= 0 || num > 1000) return;
+    if (!Number.isFinite(num) || num < 0.0001 || num > 1000) return;
     const next: [number, number, number, number] = [...hudSettings.buyPresets];
     next[idx] = num;
     onUpdateHudSettings?.({ buyPresets: next });
@@ -392,16 +420,146 @@ export function SettingsScreen({
                             }
                             onClick={() => {
                               clickSound();
-                              onUpdateHudSettings?.({ slippagePct: pct });
-                              onSavePrefs({
-                                slippageBps: Math.round(pct * 100),
-                              });
+                              if (onUpdateHudSettings) {
+                                onUpdateHudSettings({ slippagePct: pct });
+                              } else {
+                                onSavePrefs({
+                                  slippageBps: Math.round(pct * 100),
+                                });
+                              }
                             }}
                           >
                             {pct}%
                           </button>
                         ))}
                       </div>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="v-settings-row">
+                  <span className="v-settings-row-title">Paper Trading</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={paperEnabled}
+                    aria-label="Paper Trading"
+                    className="v-hw-toggle"
+                    disabled={busy}
+                    onClick={() => {
+                      clickSound();
+                      onSavePaperConfig?.({
+                        enabled: !paperEnabled,
+                        startingSol: paperStartingSol,
+                      });
+                    }}
+                  >
+                    <span className="v-hw-toggle-knob" />
+                  </button>
+                </div>
+
+                {paperEnabled ? (
+                  <div className="v-settings-subpanel">
+                    <div>
+                      <span className="v-field-label">
+                        {isRu
+                          ? "Стартовый баланс (SOL)"
+                          : "Starting Balance (SOL)"}
+                      </span>
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "1fr 72px",
+                          gap: 6,
+                          alignItems: "center",
+                        }}
+                      >
+                        <div className="v-seg" style={{ width: "100%" }}>
+                          {PAPER_SOL_PRESETS.map((amt) => (
+                            <button
+                              key={amt}
+                              type="button"
+                              style={{ flex: 1, color: "#FFFFFF" }}
+                              className={
+                                paperStartingSol === amt
+                                  ? "v-seg-btn v-seg-btn-active"
+                                  : "v-seg-btn"
+                              }
+                              onClick={() => {
+                                clickSound();
+                                onSavePaperConfig?.({
+                                  enabled: true,
+                                  startingSol: amt,
+                                  reset: true,
+                                });
+                              }}
+                            >
+                              {amt}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          key={`paper-start-${paperStartingSol}`}
+                          type="number"
+                          step="0.1"
+                          min="0.01"
+                          max="100000"
+                          placeholder="SOL"
+                          aria-label="Custom Paper SOL"
+                          className="v-input"
+                          style={{
+                            minHeight: 32,
+                            borderRadius: 4,
+                            border: "1px solid var(--velti-border-default)",
+                            background: "var(--velti-bg-card)",
+                            textAlign: "center",
+                            padding: "0 6px",
+                          }}
+                          defaultValue={
+                            isCustomPaperStart ? paperStartingSol : ""
+                          }
+                          onBlur={(e) =>
+                            handlePaperCustomBalance(e.target.value)
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.currentTarget.blur();
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <span className="v-settings-row-value tabular">
+                        {isRu ? "Баланс:" : "Balance:"}{" "}
+                        {paperBalanceSol.toFixed(
+                          paperBalanceSol < 1 && paperBalanceSol > 0 ? 4 : 2,
+                        )}{" "}
+                        SOL
+                      </span>
+                      <button
+                        type="button"
+                        className="v-btn-compact-orange"
+                        disabled={busy}
+                        onClick={() => {
+                          clickSound();
+                          onSavePaperConfig?.({
+                            enabled: true,
+                            startingSol: paperStartingSol,
+                            reset: true,
+                          });
+                        }}
+                      >
+                        {isRu ? "Сброс" : "Reset"}
+                      </button>
                     </div>
                   </div>
                 ) : null}

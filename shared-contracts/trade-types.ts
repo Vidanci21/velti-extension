@@ -1,5 +1,5 @@
 /**
- * Axiom Guard v2 — Solana Trade, Transfer, Relay, Balances & History Contracts
+ * Velti v2 — Solana Trade, Transfer, Relay, Balances & History Contracts
  */
 
 import type { TradingPlatform } from "./constants.js";

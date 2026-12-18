@@ -7,6 +7,7 @@ import {
   isWalletPreferences,
   type RuntimeRequest,
 } from "../shared/messages";
+import type { PaperEngine } from "./paperEngine";
 import type { SessionManager } from "./sessionManager";
 import type { BackgroundState } from "./state";
 import type { BackgroundDependencies } from "./types";
@@ -16,6 +17,7 @@ export class PositionStore {
     private readonly state: BackgroundState,
     private readonly deps: BackgroundDependencies,
     private readonly session: SessionManager,
+    private readonly paper?: PaperEngine,
   ) {}
 
   restorePositions(saved: unknown, wallet: string): void {
@@ -50,6 +52,7 @@ export class PositionStore {
 
   async removePosition(mint: string): Promise<void> {
     const position = this.state.positions.get(mint);
+    this.state.paperGuardMints.delete(mint);
     if (!position) return;
     this.state.positions.delete(mint);
     this.state.armedExits.delete(mint);
@@ -67,6 +70,14 @@ export class PositionStore {
     }
     await this.savePositions();
     await this.state.sessionPersistence;
+  }
+
+  async clearPaperPositions(): Promise<void> {
+    const mints = [...this.state.paperGuardMints];
+    for (const mint of mints) {
+      await this.removePosition(mint);
+    }
+    this.state.paperGuardMints.clear();
   }
 
   async afterSell(
@@ -136,12 +147,15 @@ export class PositionStore {
   ): Promise<void> {
     const keypair = this.session.requireWallet(message.subscription.wallet);
     const generation = this.state.generation;
+    await this.paper?.ensureHydrated();
+    const isPaper = Boolean(this.paper?.isEnabled());
     const preferences = await this.deps.keystore.getPreferences();
     this.session.assertSession(generation, keypair);
     if (!isWalletPreferences(preferences))
       throw new Error("Invalid stored preferences");
     const subscription: GuardSubscribeMessage = {
       ...message.subscription,
+      ...(isPaper ? { armedExitEnabled: false } : {}),
       ...(message.subscription.priorityFeeLamports === undefined &&
       preferences.priorityFeeLamports > 0
         ? { priorityFeeLamports: preferences.priorityFeeLamports }
@@ -151,6 +165,8 @@ export class PositionStore {
         ? { jitoTipLamports: preferences.jitoTipLamports }
         : {}),
     };
+    if (isPaper) this.state.paperGuardMints.add(subscription.mint);
+    else this.state.paperGuardMints.delete(subscription.mint);
     this.state.armedExits.delete(subscription.mint);
     this.state.preparingExits.delete(subscription.mint);
     this.state.positions.set(subscription.mint, subscription);

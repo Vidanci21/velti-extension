@@ -185,5 +185,7 @@ describe("independent security regression review", () => {
       type: "API_BUILD_TX",
       body: { slippageBps: 5000 },
     });
+    // Never leaks HUD settings or layout into host webpage localStorage
+    expect(localStorage.length).toBe(0);
   });
 });

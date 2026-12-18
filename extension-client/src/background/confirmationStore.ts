@@ -64,6 +64,7 @@ export class ConfirmationStore {
       () => void this.retryConfirmations(),
       5_000,
     );
+    void this.deps.scheduleConfirmationRetry?.(15_000);
   }
 
   async retryConfirmations(): Promise<void> {
